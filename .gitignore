@@ -20,7 +20,7 @@ Thumbs.db
 data/study_log.json
 data/plan_v7.json
 data/summary.json
-data/study_log.json.bak
+data/*.bak
 .logs/
 logs/
 
