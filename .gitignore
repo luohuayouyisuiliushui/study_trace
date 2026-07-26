@@ -21,6 +21,7 @@ data/study_log.json
 data/plan_v7.json
 data/summary.json
 data/*.bak
+data/.write.lock
 .logs/
 logs/
 
