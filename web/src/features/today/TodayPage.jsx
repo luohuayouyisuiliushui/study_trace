@@ -66,17 +66,23 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([client.request("/api/v1/daily-plan"), client.request("/api/v1/timer")]).then(
-      async ([planResponse, timerResponse]) => {
+    const load = async () => {
+      try {
+        const [planResponse, timerResponse] = await Promise.all([
+          client.request("/api/v1/daily-plan"),
+          client.request("/api/v1/timer"),
+        ]);
         if (!active) return;
         setPlanResource(planResponse);
         setTimerResource({ ...timerResponse, syncedAt: Date.now() });
         if (planResponse.data?.state === "ready" && planResponse.data.cards?.length) {
           await loadCheckpointResources();
         }
-      },
-      (requestError) => active && setError(requestError.message || "无法加载今日执行卡"),
-    );
+      } catch (requestError) {
+        if (active) setError(requestError.message || "无法加载今日执行卡");
+      }
+    };
+    load();
     return () => { active = false; };
   }, [client, loadCheckpointResources]);
 
@@ -103,7 +109,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
       return await operation();
     } catch (requestError) {
       if (requestError?.status === 409) {
-        await reconcileTimer();
+        await Promise.allSettled([refreshPlan(), reconcileTimer()]);
       }
       setError(requestError.message || "操作失败");
       throw requestError;
@@ -137,8 +143,8 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
       const checked = await client.request("/api/v1/evidence/verification");
       setVerification(checked.data);
       await reconcileTimer();
-    } catch (requestError) {
-      if (requestError?.status === 409) await loadCheckpointResources();
+    } catch {
+      // runMutation reloads the complete current-checkpoint state after conflicts.
     }
   };
 
@@ -182,7 +188,6 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
       if (requestError?.status === 409) {
         setDraftResource(null);
         setStaleDraft(true);
-        await refreshPlan();
       }
     }
   };

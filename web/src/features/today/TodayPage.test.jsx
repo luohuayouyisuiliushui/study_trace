@@ -199,6 +199,42 @@ describe("Today daily loop", () => {
     expect(client.request.mock.calls.filter(([path]) => path === "/api/v1/timer").length).toBeGreaterThan(1);
   });
 
+  it("surfaces checkpoint-resource failures after plan and timer load", async () => {
+    const client = makeClient();
+    client.request.mockImplementation(async (path) => {
+      if (path === "/api/v1/daily-plan") return { data: makePlan(), etag: '"plan"' };
+      if (path === "/api/v1/timer") return { data: { state: "idle", elapsed_seconds: 0 }, etag: '"timer"' };
+      if (path === "/api/v1/evidence") throw new Error("证据服务不可用");
+      if (path === "/api/v1/evidence/verification") return { data: { status: "missing", errors: [] } };
+      throw new Error(path);
+    });
+
+    render(<TodayPage client={client} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("证据服务不可用");
+  });
+
+  it("refreshes the reviewed plan as well as the timer after a mutation conflict", async () => {
+    const conflict = Object.assign(new Error("执行卡已更新"), { status: 409 });
+    const client = makeClient();
+    client.request.mockImplementation(async (path, options = {}) => {
+      if (path === "/api/v1/daily-plan") return { data: makePlan(), etag: '"plan"' };
+      if (path === "/api/v1/timer/start") throw conflict;
+      if (path === "/api/v1/timer") return { data: { state: "idle", elapsed_seconds: 0 }, etag: '"timer"' };
+      if (path === "/api/v1/evidence") return missingEvidence;
+      if (path === "/api/v1/evidence/verification") return { data: { status: "missing", errors: [] } };
+      throw new Error(`${path} ${options.method || "GET"}`);
+    });
+    const user = userEvent.setup();
+    render(<TodayPage client={client} />);
+    await screen.findByRole("heading", { name: "检查点一" });
+
+    await user.click(screen.getByRole("button", { name: "开始计时" }));
+
+    expect(client.request.mock.calls.filter(([path]) => path === "/api/v1/daily-plan")).toHaveLength(2);
+    expect(client.request.mock.calls.filter(([path]) => path === "/api/v1/timer")).toHaveLength(2);
+  });
+
   it("refreshes to only the adjacent checkpoint after a confirmed closeout", async () => {
     const nextPlan = makePlan(checkpoint("task-cp02", "检查点二"));
     const client = makeClient({ planSequence: [makePlan(), nextPlan] });
