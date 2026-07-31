@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from study_trace.web_api.config import WebSettings
 from study_trace.web_api.errors import register_error_handlers
-from study_trace.web_api.routes import daily, system, timer
+from study_trace.web_api.routes import closeout, daily, evidence, system, timer
 from study_trace.web_api.security import install_security
 
 
@@ -33,4 +33,6 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     app.include_router(system.router)
     app.include_router(daily.router)
     app.include_router(timer.router)
+    app.include_router(evidence.router)
+    app.include_router(closeout.router)
     return app

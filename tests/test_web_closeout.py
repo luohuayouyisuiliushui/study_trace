@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from study_trace import joplin_api, session_timer, storage
+from tests.test_application_closeout import GREEN_TEXT, _card
+
+
+def _client(monkeypatch, card):
+    from study_trace.application import closeout as closeout_service
+    from study_trace.web_api.app import create_app
+    from study_trace.web_api.config import WebSettings
+    from study_trace.web_api.routes import daily
+
+    plan = {"state": "ready", "cards": [card]}
+    monkeypatch.setattr(daily.daily_service, "get_daily_plan", lambda **_kwargs: plan)
+    monkeypatch.setattr(closeout_service, "get_daily_plan", lambda **_kwargs: plan)
+    monkeypatch.setattr(
+        joplin_api,
+        "get_or_create_task_note",
+        lambda _task: (_ for _ in ()).throw(joplin_api.JoplinError("offline")),
+    )
+    settings = WebSettings(enforce_loopback=False)
+    return TestClient(create_app(settings), base_url=settings.origin), settings
+
+
+def _headers(client, settings):
+    session = client.get("/api/v1/session").json()
+    return {
+        "Origin": settings.origin,
+        "X-CSRF-Token": session["csrfToken"],
+    }
+
+
+def _stop_matching_timer():
+    started = dt.datetime(2026, 8, 1, 20, 0, tzinfo=dt.timezone.utc)
+    session_timer.start("phase2-t0-01", "phase2-t0-01-cp01", now=started)
+    session_timer.stop(now=started + dt.timedelta(minutes=30))
+
+
+def test_closeout_api_prepares_and_confirms_current_checkpoint(tmp_path: Path, monkeypatch):
+    card = _card(tmp_path)
+    client, settings = _client(monkeypatch, card)
+    green = tmp_path / "lab" / "evidence" / "cp01.txt"
+    green.parent.mkdir(parents=True)
+    green.write_text(GREEN_TEXT, encoding="utf-8")
+    _stop_matching_timer()
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        prepared = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": False},
+        )
+        assert prepared.status_code == 201
+        assert "source_bundle" not in prepared.json()["draft"]
+        draft_id = prepared.json()["draft"]["draft_id"]
+
+        confirmed = client.post(
+            f"/api/v1/closeout/drafts/{draft_id}/confirm",
+            headers={**headers, "If-Match": prepared.headers["etag"]},
+            json={
+                "confirmed": True,
+                "outcome": "done",
+                "outcomeSummary": "完成预测与验证",
+                "blocker": "",
+                "supportLevel": "独立",
+                "theoryGatePassed": True,
+                "theoryNotes": "闭卷解释通过",
+            },
+        )
+
+    assert confirmed.status_code == 200
+    assert confirmed.json()["record"]["authority"] == "confirmed_closeout_v1"
+    assert confirmed.json()["record"]["checkpoint_results"] == {
+        "phase2-t0-01-cp01": "done"
+    }
+    assert confirmed.json()["joplin"]["state"] == "unavailable"
+    assert len(storage.load_all()) == 1
+
+
+def test_closeout_api_rejects_browser_session_and_evidence_injection(tmp_path: Path, monkeypatch):
+    card = _card(tmp_path)
+    client, settings = _client(monkeypatch, card)
+    _stop_matching_timer()
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        prepared = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": False},
+        )
+        draft_id = prepared.json()["draft"]["draft_id"]
+        response = client.post(
+            f"/api/v1/closeout/drafts/{draft_id}/confirm",
+            headers={**headers, "If-Match": prepared.headers["etag"]},
+            json={
+                "confirmed": True,
+                "outcome": "partial",
+                "outcomeSummary": "伪造",
+                "blocker": "",
+                "supportLevel": "独立",
+                "theoryGatePassed": False,
+                "theoryNotes": "",
+                "evidence": [str(tmp_path / "outside.txt")],
+                "session": {"session_id": "forged"},
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "request_validation_failed"
+    assert storage.load_all() == []

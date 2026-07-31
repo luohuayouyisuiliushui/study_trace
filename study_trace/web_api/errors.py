@@ -9,9 +9,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from study_trace import session_timer
+from study_trace import ai_checkin, session_timer
 from study_trace.daily_plan import DailyPlanError
 from study_trace.web_api.etag import StateConflict
+from study_trace.workspace import WorkspaceError
 
 
 class ApiError(RuntimeError):
@@ -119,5 +120,27 @@ def register_error_handlers(app: FastAPI) -> None:
                 message="请求字段校验失败",
                 status_code=422,
                 details={"issues": issues},
+            ),
+        )
+
+    @app.exception_handler(ai_checkin.CheckinError)
+    async def handle_closeout_error(request: Request, error: ai_checkin.CheckinError):
+        return api_error_response(
+            request,
+            ApiError(
+                code="closeout_invalid",
+                message=str(error),
+                status_code=422,
+            ),
+        )
+
+    @app.exception_handler(WorkspaceError)
+    async def handle_workspace_error(request: Request, error: WorkspaceError):
+        return api_error_response(
+            request,
+            ApiError(
+                code="evidence_scope_invalid",
+                message=str(error),
+                status_code=422,
             ),
         )
