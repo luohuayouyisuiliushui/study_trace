@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from "lucide-react";
 
 import { api } from "../api/client";
+import TodayPage from "../features/today/TodayPage";
 import AppShell from "./AppShell";
 
 
@@ -54,9 +55,10 @@ function WorkspacePlaceholder({ title }) {
 export default function App({ initialStatus }) {
   const [status, setStatus] = useState(initialStatus ?? "loading");
   const [currentPath, setCurrentPath] = useState(globalThis.location.pathname);
+  const [conflictToken, setConflictToken] = useState(0);
 
   useEffect(() => {
-    api.setConflictHandler(() => setStatus("conflict"));
+    api.setConflictHandler(() => setConflictToken((value) => value + 1));
     const updatePath = () => setCurrentPath(globalThis.location.pathname);
     globalThis.addEventListener("popstate", updatePath);
     if (initialStatus === undefined) {
@@ -72,10 +74,10 @@ export default function App({ initialStatus }) {
   }, [initialStatus]);
 
   return (
-    <AppShell currentPath={currentPath}>
+    <AppShell currentPath={currentPath} showDefaultTimer={currentPath !== "/" || status !== "ready"}>
       <StateNotice status={status} />
       {status === "ready" ? (
-        <WorkspacePlaceholder title={ROUTE_TITLES[currentPath] || "未找到页面"} />
+        currentPath === "/" ? <TodayPage conflictToken={conflictToken} /> : <WorkspacePlaceholder title={ROUTE_TITLES[currentPath] || "未找到页面"} />
       ) : null}
     </AppShell>
   );

@@ -11,6 +11,7 @@ import App from "./App";
 vi.mock("../api/client", () => ({
   api: {
     bootstrap: vi.fn(),
+    request: vi.fn(),
     setConflictHandler: vi.fn(),
   },
 }));
@@ -28,8 +29,18 @@ function setNarrow(matches) {
 
 describe("application shell", () => {
   beforeEach(() => {
+    window.history.replaceState({}, "", "/");
     setNarrow(false);
     api.bootstrap.mockResolvedValue({ csrfToken: "test" });
+    api.request.mockImplementation(async (path) => {
+      if (path === "/api/v1/daily-plan") {
+        return { data: { state: "track_complete", cards: [], message: "当前没有可显示内容" }, etag: '"plan"' };
+      }
+      if (path === "/api/v1/timer") {
+        return { data: { state: "idle", elapsed_seconds: 0 }, etag: '"timer"' };
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
     api.setConflictHandler.mockClear();
   });
 
@@ -39,7 +50,7 @@ describe("application shell", () => {
     for (const name of ["今日", "记录", "分析", "计划与复习", "工具"]) {
       expect(screen.getByRole("link", { name })).toBeVisible();
     }
-    const timer = screen.getByTestId("timer-bar");
+    const timer = await screen.findByTestId("timer-bar");
     expect(timer).toHaveClass("timer-bar");
     expect(timer).toHaveAttribute("aria-label", "学习计时器");
     expect(timer.style.position).toBe("");
@@ -64,7 +75,7 @@ describe("application shell", () => {
     expect(sidebar).not.toHaveAttribute("aria-hidden");
   });
 
-  it("shows the empty placeholder after a normal successful bootstrap", async () => {
+  it("shows the Today empty state after a normal successful bootstrap", async () => {
     render(<App />);
 
     expect(await screen.findByRole("status", { name: "当前没有可显示内容" })).toBeVisible();

@@ -1,8 +1,12 @@
-import { Clock3, Pause, Play } from "lucide-react";
+import { Clock3, Pause, Play, Square } from "lucide-react";
 
 
-export default function TimerBar({ state = "idle", elapsed = "00:00:00" }) {
+export default function TimerBar({ state = "idle", elapsed = "00:00:00", busy = false, onAction }) {
   const active = state === "running";
+  const paused = state === "paused";
+  const action = active ? "pause" : paused ? "resume" : "start";
+  const actionLabel = active ? "暂停计时" : paused ? "继续计时" : "开始计时";
+  const stateLabel = active ? "进行中" : paused ? "已暂停" : state === "stopped" ? "已结束" : "未开始";
   return (
     <div
       className="timer-bar"
@@ -14,18 +18,17 @@ export default function TimerBar({ state = "idle", elapsed = "00:00:00" }) {
         <span className="timer-label">当前计时</span>
         <strong className="timer-value">{elapsed}</strong>
       </div>
-      <span className={`timer-state timer-state-${state}`}>
-        {active ? "进行中" : state === "paused" ? "已暂停" : "未开始"}
-      </span>
-      <button
-        className="icon-button"
-        type="button"
-        title={active ? "暂停计时" : "开始计时"}
-        aria-label={active ? "暂停计时" : "开始计时"}
-        disabled
-      >
-        {active ? <Pause aria-hidden="true" size={18} /> : <Play aria-hidden="true" size={18} />}
-      </button>
+      <span className={`timer-state timer-state-${state}`}>{stateLabel}</span>
+      <div className="timer-actions">
+        {(active || paused) ? (
+          <button className="icon-button" type="button" title="结束计时" aria-label="结束计时" disabled={busy} onClick={() => onAction?.("stop")}>
+            <Square aria-hidden="true" size={17} />
+          </button>
+        ) : null}
+        <button className="icon-button" type="button" title={actionLabel} aria-label={actionLabel} disabled={busy} onClick={() => onAction?.(action)}>
+          {active ? <Pause aria-hidden="true" size={18} /> : <Play aria-hidden="true" size={18} />}
+        </button>
+      </div>
     </div>
   );
 }

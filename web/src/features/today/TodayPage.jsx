@@ -1,0 +1,268 @@
+import { AlertTriangle, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+
+import { api } from "../../api/client";
+import TimerBar from "../../app/TimerBar";
+import CloseoutPanel from "./CloseoutPanel";
+import EvidenceEditor from "./EvidenceEditor";
+import ExecutionCard from "./ExecutionCard";
+
+
+function elapsedLabel(timer, syncedAt, now) {
+  const serverElapsed = Number(timer?.elapsed_seconds || 0);
+  const localElapsed = timer?.state === "running" ? Math.max(0, (now - syncedAt) / 1000) : 0;
+  const seconds = Math.max(0, Math.floor(serverElapsed + localElapsed));
+  const hours = String(Math.floor(seconds / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
+  return `${hours}:${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+
+function stopAtReached(stopAt, now) {
+  if (!/^\d{2}:\d{2}$/.test(stopAt || "")) return false;
+  const current = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  return current >= stopAt;
+}
+
+
+export default function TodayPage({ client = api, conflictToken = 0 }) {
+  const [planResource, setPlanResource] = useState(null);
+  const [timerResource, setTimerResource] = useState({ data: { state: "idle", elapsed_seconds: 0 }, etag: null, syncedAt: Date.now() });
+  const [evidenceResource, setEvidenceResource] = useState(null);
+  const [verification, setVerification] = useState(null);
+  const [draftResource, setDraftResource] = useState(null);
+  const [receipt, setReceipt] = useState(null);
+  const [staleDraft, setStaleDraft] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(Date.now());
+
+  const reconcileTimer = useCallback(async () => {
+    try {
+      const response = await client.request("/api/v1/timer");
+      setTimerResource({ ...response, syncedAt: Date.now() });
+    } catch (requestError) {
+      setError(requestError.message || "无法同步计时器");
+    }
+  }, [client]);
+
+  const loadCheckpointResources = useCallback(async () => {
+    const [evidenceResponse, verificationResponse] = await Promise.all([
+      client.request("/api/v1/evidence"),
+      client.request("/api/v1/evidence/verification"),
+    ]);
+    setEvidenceResource(evidenceResponse);
+    setVerification(verificationResponse.data);
+  }, [client]);
+
+  const refreshPlan = useCallback(async ({ refreshCheckpoint = true } = {}) => {
+    const response = await client.request("/api/v1/daily-plan");
+    setPlanResource(response);
+    if (refreshCheckpoint && response.data?.state === "ready" && response.data.cards?.length) {
+      await loadCheckpointResources();
+    }
+    return response;
+  }, [client, loadCheckpointResources]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([client.request("/api/v1/daily-plan"), client.request("/api/v1/timer")]).then(
+      async ([planResponse, timerResponse]) => {
+        if (!active) return;
+        setPlanResource(planResponse);
+        setTimerResource({ ...timerResponse, syncedAt: Date.now() });
+        if (planResponse.data?.state === "ready" && planResponse.data.cards?.length) {
+          await loadCheckpointResources();
+        }
+      },
+      (requestError) => active && setError(requestError.message || "无法加载今日执行卡"),
+    );
+    return () => { active = false; };
+  }, [client, loadCheckpointResources]);
+
+  useEffect(() => {
+    const tick = globalThis.setInterval(() => setNow(Date.now()), 1000);
+    const reconcile = globalThis.setInterval(reconcileTimer, 5000);
+    const onFocus = () => reconcileTimer();
+    globalThis.addEventListener("focus", onFocus);
+    return () => {
+      globalThis.clearInterval(tick);
+      globalThis.clearInterval(reconcile);
+      globalThis.removeEventListener("focus", onFocus);
+    };
+  }, [reconcileTimer]);
+
+  useEffect(() => {
+    if (conflictToken > 0) reconcileTimer();
+  }, [conflictToken, reconcileTimer]);
+
+  const runMutation = async (operation) => {
+    setBusy(true);
+    setError("");
+    try {
+      return await operation();
+    } catch (requestError) {
+      if (requestError?.status === 409) {
+        await reconcileTimer();
+      }
+      setError(requestError.message || "操作失败");
+      throw requestError;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const timerAction = async (action) => {
+    try {
+      const response = await runMutation(() => client.request(`/api/v1/timer/${action}`, {
+        method: "POST",
+        etag: action === "start" ? planResource?.etag : timerResource.etag,
+        ...(action === "start" ? { body: { stopAt: planResource?.data?.inputs?.stop_at || null } } : {}),
+      }));
+      setTimerResource({ ...response, syncedAt: Date.now() });
+      await reconcileTimer();
+    } catch {
+      // runMutation already surfaced the sanitized API error and reconciled conflicts.
+    }
+  };
+
+  const saveEvidence = async (text) => {
+    try {
+      const response = await runMutation(() => client.request("/api/v1/evidence", {
+        method: "PUT",
+        etag: evidenceResource?.etag,
+        body: { text },
+      }));
+      setEvidenceResource(response);
+      const checked = await client.request("/api/v1/evidence/verification");
+      setVerification(checked.data);
+      await reconcileTimer();
+    } catch (requestError) {
+      if (requestError?.status === 409) await loadCheckpointResources();
+    }
+  };
+
+  const verifyEvidence = async () => {
+    try {
+      const response = await client.request("/api/v1/evidence/verification");
+      setVerification(response.data);
+    } catch (requestError) {
+      setError(requestError.message || "无法校验 Green 证据");
+    }
+  };
+
+  const prepareCloseout = async (useAi) => {
+    setStaleDraft(false);
+    setReceipt(null);
+    try {
+      const response = await runMutation(() => client.request("/api/v1/closeout/drafts", {
+        method: "POST",
+        etag: planResource?.etag,
+        body: { useAi },
+      }));
+      setDraftResource(response);
+      await reconcileTimer();
+    } catch {
+      // Error state is rendered above the work surface.
+    }
+  };
+
+  const confirmCloseout = async (payload) => {
+    try {
+      const response = await runMutation(() => client.request(
+        `/api/v1/closeout/drafts/${draftResource.data.draft.draft_id}/confirm`,
+        { method: "POST", etag: draftResource.etag, body: payload },
+      ));
+      setReceipt(response.data);
+      setDraftResource(null);
+      setStaleDraft(false);
+      await refreshPlan();
+      await reconcileTimer();
+    } catch (requestError) {
+      if (requestError?.status === 409) {
+        setDraftResource(null);
+        setStaleDraft(true);
+        await refreshPlan();
+      }
+    }
+  };
+
+  const card = planResource?.data?.cards?.[0] || null;
+  const stopAt = planResource?.data?.inputs?.stop_at;
+  const timerProps = {
+    state: timerResource.data?.state || "idle",
+    elapsed: elapsedLabel(timerResource.data, timerResource.syncedAt, now),
+    busy,
+    onAction: timerAction,
+  };
+
+  if (!planResource && !error) {
+    return (
+      <>
+        <div className="empty-region" role="status" aria-label="正在加载今日执行卡">正在加载今日执行卡</div>
+        <TimerBar {...timerProps} />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <section className="workspace-view today-workspace">
+        <header className="today-header">
+          <div>
+            <p className="eyebrow">{planResource?.data?.date || "今日"}</p>
+            <h1>今日执行</h1>
+          </div>
+          {stopAt ? <span className="stop-at-label">停止扩展 {stopAt}</span> : null}
+        </header>
+
+        {error ? (
+          <div className="inline-alert page-alert" role="alert">
+            <AlertTriangle aria-hidden="true" size={18} />
+            <span>{error}</span>
+            <button className="icon-button" type="button" title="重新加载" aria-label="重新加载" onClick={() => refreshPlan()}>
+              <RefreshCw aria-hidden="true" size={17} />
+            </button>
+          </div>
+        ) : null}
+
+        {stopAtReached(stopAt, new Date(now)) ? (
+          <div className="stop-reminder" role="status" aria-label="停止扩展提醒">
+            已到 {stopAt}，停止扩展并收尾；计时器不会自动停止。
+          </div>
+        ) : null}
+
+        {planResource?.data?.flex_guidance ? <p className="guidance-row">{planResource.data.flex_guidance}</p> : null}
+        {(planResource?.data?.warnings || []).map((warning) => <p className="warning-row" key={warning}>{warning}</p>)}
+
+        {card ? (
+          <div className="today-columns">
+            <ExecutionCard card={card} />
+            <div className="today-tools">
+              <EvidenceEditor
+                evidence={evidenceResource?.data}
+                verification={verification}
+                onSave={saveEvidence}
+                onVerify={verifyEvidence}
+                busy={busy}
+              />
+              <CloseoutPanel
+                draft={draftResource?.data?.draft || null}
+                receipt={receipt}
+                staleDraft={staleDraft}
+                onPrepare={prepareCloseout}
+                onConfirm={confirmCloseout}
+                busy={busy}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="empty-region" role="status" aria-label={planResource?.data?.message || "当前没有可执行检查点"}>
+            {planResource?.data?.message || "当前没有可执行检查点"}
+          </div>
+        )}
+      </section>
+      <TimerBar {...timerProps} />
+    </>
+  );
+}

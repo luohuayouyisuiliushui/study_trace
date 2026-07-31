@@ -46,7 +46,7 @@ function navigate(event, path) {
 }
 
 
-export default function AppShell({ children, currentPath = "/" }) {
+export default function AppShell({ children, currentPath = "/", showDefaultTimer = true }) {
   const narrow = useNarrowLayout();
   const [navOpen, setNavOpen] = useState(false);
   const collapsed = narrow && !navOpen;
@@ -112,7 +112,7 @@ export default function AppShell({ children, currentPath = "/" }) {
       ) : null}
 
       <main className="app-main">{children}</main>
-      <TimerBar />
+      {showDefaultTimer ? <TimerBar /> : null}
     </div>
   );
 }
