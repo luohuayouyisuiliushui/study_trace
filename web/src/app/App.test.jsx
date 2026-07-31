@@ -4,7 +4,16 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { api } from "../api/client";
 import App from "./App";
+
+
+vi.mock("../api/client", () => ({
+  api: {
+    bootstrap: vi.fn(),
+    setConflictHandler: vi.fn(),
+  },
+}));
 
 
 function setNarrow(matches) {
@@ -18,9 +27,13 @@ function setNarrow(matches) {
 
 
 describe("application shell", () => {
-  beforeEach(() => setNarrow(false));
+  beforeEach(() => {
+    setNarrow(false);
+    api.bootstrap.mockResolvedValue({ csrfToken: "test" });
+    api.setConflictHandler.mockClear();
+  });
 
-  it("renders the five fixed work routes and stable timer bar", async () => {
+  it("renders the five work routes and a CSS-positioned stable timer bar", async () => {
     render(<App initialStatus="ready" />);
 
     for (const name of ["今日", "记录", "分析", "计划与复习", "工具"]) {
@@ -29,8 +42,9 @@ describe("application shell", () => {
     const timer = screen.getByTestId("timer-bar");
     expect(timer).toHaveClass("timer-bar");
     expect(timer).toHaveAttribute("aria-label", "学习计时器");
-    expect(timer).toHaveStyle({ position: "fixed" });
-    expect(timer.children).toHaveLength(3);
+    expect(timer.style.position).toBe("");
+    expect(timer.style.minHeight).toBe("");
+    expect(timer).toContainElement(screen.getByRole("button", { name: "开始计时" }));
     const sidebar = screen.getByRole("navigation", { name: "主导航" }).closest("aside");
     expect(sidebar).toHaveStyle({ position: "fixed" });
   });
@@ -41,11 +55,20 @@ describe("application shell", () => {
     render(<App initialStatus="ready" />);
 
     const navigation = screen.getByRole("navigation", { name: "主导航", hidden: true });
+    const sidebar = navigation.closest("aside");
     expect(navigation).toHaveAttribute("data-collapsed", "true");
-    expect(navigation.closest("aside")).toHaveAttribute("aria-hidden", "true");
+    expect(sidebar).toHaveAttribute("aria-hidden", "true");
+    expect(sidebar.style.transform).toBe("");
     await user.click(screen.getByRole("button", { name: "打开主导航" }));
     expect(navigation).toHaveAttribute("data-collapsed", "false");
-    expect(navigation.closest("aside")).not.toHaveAttribute("aria-hidden");
+    expect(sidebar).not.toHaveAttribute("aria-hidden");
+  });
+
+  it("shows the empty placeholder after a normal successful bootstrap", async () => {
+    render(<App />);
+
+    expect(await screen.findByRole("status", { name: "当前没有可显示内容" })).toBeVisible();
+    expect(api.bootstrap).toHaveBeenCalledOnce();
   });
 
   it.each([

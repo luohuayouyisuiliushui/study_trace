@@ -15,6 +15,20 @@ function response(body, { status = 200, etag = null } = {}) {
 
 
 describe("API client", () => {
+  it.each([
+    "https://example.test/api/v1/session",
+    "//example.test/api/v1/session",
+    "/daily-plan",
+    "/api/v2/daily-plan",
+    "/api/v1/../session",
+  ])("rejects an out-of-bound path before bootstrapping: %s", async (path) => {
+    const fetchImpl = vi.fn();
+    const api = createApiClient({ fetchImpl });
+
+    await expect(api.request(path)).rejects.toThrow("same-origin /api/v1");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("bootstraps one session and includes credentials", async () => {
     const fetchImpl = vi
       .fn()

@@ -117,7 +117,16 @@ a:focus-visible {
 }
 
 .empty-region {
+  display: grid;
   min-height: 360px;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.empty-region p {
+  margin: 0;
 }
 
 .state-notice {

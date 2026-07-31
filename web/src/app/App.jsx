@@ -42,7 +42,10 @@ function WorkspacePlaceholder({ title }) {
       <div className="view-heading">
         <h1>{title}</h1>
       </div>
-      <div className="empty-region" />
+      <div className="empty-region" role="status" aria-label="当前没有可显示内容">
+        <CheckCircle2 aria-hidden="true" size={20} />
+        <p>当前没有可显示内容</p>
+      </div>
     </section>
   );
 }

@@ -1,4 +1,16 @@
 const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const API_PATH = /^\/api\/v1(?:\/|$)/;
+
+
+function assertApiPath(path) {
+  if (typeof path !== "string") {
+    throw new TypeError("API request path must be a same-origin /api/v1 path");
+  }
+  const endpoint = new URL(path, globalThis.location.origin);
+  if (endpoint.origin !== globalThis.location.origin || !API_PATH.test(endpoint.pathname)) {
+    throw new TypeError("API request path must be a same-origin /api/v1 path");
+  }
+}
 
 
 export class ApiError extends Error {
@@ -68,6 +80,7 @@ export function createApiClient({
   }
 
   async function request(path, options = {}) {
+    assertApiPath(path);
     await bootstrap();
     const method = String(options.method || "GET").toUpperCase();
     const headers = new Headers(options.headers || {});

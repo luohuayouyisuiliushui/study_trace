@@ -8,10 +8,6 @@ export default function TimerBar({ state = "idle", elapsed = "00:00:00" }) {
       className="timer-bar"
       data-testid="timer-bar"
       aria-label="学习计时器"
-      style={{
-        position: "fixed",
-        minHeight: "var(--timer-height)",
-      }}
     >
       <div className="timer-identity">
         <Clock3 aria-hidden="true" size={18} />
