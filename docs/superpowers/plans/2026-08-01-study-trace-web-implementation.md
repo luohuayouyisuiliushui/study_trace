@@ -29,7 +29,7 @@
 ### Python application and transport
 
 - `requirements.txt`: FastAPI, Uvicorn, and Pydantic runtime pins.
-- `requirements-dev.txt`: existing pytest/freezegun pins plus HTTPX for FastAPI tests.
+- `requirements-dev.txt`: existing pytest/freezegun pins plus HTTPX2 for FastAPI tests.
 - `study_trace/application/daily.py`: current-plan and local-action use cases.
 - `study_trace/application/timer.py`: current-checkpoint timer use cases.
 - `study_trace/application/records.py`: ordinary records, corrections, and revocations.
