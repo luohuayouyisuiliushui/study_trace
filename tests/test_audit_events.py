@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from study_trace import execution, plan_progress
+from study_trace.learning_progress import DEFAULT_WEEKLY_TARGET
 from study_trace.audit_events import AuditEventError, append_correction, append_revocation, effective_records
 
 
@@ -34,6 +36,13 @@ def test_revocation_reopens_checkpoint_and_repeated_revocation_is_rejected():
     event = append_revocation(record, "recheck", records=[record])
     projected = effective_records([record, event])
     assert projected[0]["completion_revoked"] is True
+    task = {
+        "id": "phase2-t0-01",
+        "checkpoints": [{"id": "phase2-t0-01-cp01", "title": "cp1"}],
+    }
+    assert execution.checkpoint_state(task, [record, event])["current_checkpoint_id"] == (
+        "phase2-t0-01-cp01"
+    )
     with pytest.raises(AuditEventError, match="已经撤销"):
         append_revocation(record, "again", records=[record, event])
 
@@ -44,3 +53,78 @@ def test_revocation_of_approved_phase_requires_reapproval(monkeypatch):
     event = append_revocation(record, "recheck", records=[record], approved_phases={2})
     projected = effective_records([record, event])
     assert projected[0]["reapproval_required"] is True
+
+
+def test_audit_event_target_must_exist_in_authoritative_records():
+    forged = {"type": "study", "record_id": "missing", "content": "forged"}
+    with pytest.raises(AuditEventError, match="基础记录"):
+        append_correction(forged, {"content": "changed"}, "reason", records=[])
+
+
+def test_correction_cannot_make_the_effective_record_invalid():
+    record = {
+        "type": "study",
+        "record_id": "ordinary-1",
+        "date": "2026-08-01",
+        "content": "work",
+        "category": "coding",
+        "blocks": [],
+        "outcome": "partial",
+    }
+    with pytest.raises(AuditEventError, match="修正后的记录无效"):
+        append_correction(record, {"outcome": "invented"}, "reason", records=[record])
+
+
+def test_recompleted_phase_can_be_manually_reapproved_after_revocation(monkeypatch):
+    plan = {
+        "phases": [
+            {"id": 1, "name": "one", "exit_criteria": []},
+            {"id": 2, "name": "two", "exit_criteria": []},
+            {"id": 3, "name": "three", "exit_criteria": []},
+        ],
+        "phase_approvals": {"1": "2026-07-01", "2": "2026-07-31"},
+        "phase_approval_history": {},
+        "phase_activations": {},
+        "current_week": 1,
+        "weekly_load": {},
+    }
+    monkeypatch.setattr(plan_progress, "load_plan", lambda: plan)
+    monkeypatch.setattr(plan_progress, "save_plan", lambda value: plan.update(value))
+    catalog = {
+        "tasks": [
+            {
+                "id": "phase2-t0-01",
+                "track": "required",
+                "checkpoints": [
+                    {"id": "phase2-t0-01-cp01", "title": "cp1"},
+                ],
+            }
+        ],
+        "weekly_target": DEFAULT_WEEKLY_TARGET,
+    }
+    original = _closeout()
+    revoked = append_revocation(
+        original,
+        "recheck",
+        records=[original],
+        approved_phases={2},
+    )
+    assert plan_progress.get_plan_progress(
+        records=[revoked, original], catalog=catalog
+    )["current_phase"]["status"] == "reapproval_required"
+
+    recompleted = {
+        **original,
+        "record_id": "closeout-2",
+        "session_id": "session-2",
+        "created_at": "2026-08-01T06:00:00+08:00",
+    }
+    records = [recompleted, revoked, original]
+    assert plan_progress.approve_phase(
+        2,
+        records=records,
+        catalog=catalog,
+    ) is True
+    progress = plan_progress.get_plan_progress(records=records, catalog=catalog)
+    assert progress["reapproval_required"] is False
+    assert progress["phase_approval_history"]["2"] == ["2026-07-31"]

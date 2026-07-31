@@ -45,11 +45,13 @@ def _base_records(records: Iterable[dict]) -> dict[str, dict]:
 
 
 def _target(target: str | Mapping[str, Any], records: Iterable[dict] | None) -> dict:
-    if isinstance(target, Mapping):
-        value = dict(target)
-    else:
-        source = list(records) if records is not None else storage.load_all()
-        value = _base_records(source).get(str(target), {})
+    source = list(records) if records is not None else storage.load_all()
+    target_id = (
+        str(target.get("record_id") or "")
+        if isinstance(target, Mapping)
+        else str(target)
+    )
+    value = _base_records(source).get(target_id, {})
     if not value or value.get("type") in EVENT_TYPES:
         raise AuditEventError("修正或撤销必须指向已有基础记录")
     if not str(value.get("record_id") or ""):
@@ -61,21 +63,29 @@ def _event_id() -> str:
     return f"audit:{uuid.uuid4()}"
 
 
-def _append(event: dict, records: list[dict] | None) -> dict:
-    if records is not None:
-        return event
-    return storage.add_record(event)
+def _persist(builder, *, expected_version: str | None) -> dict:
+    """Build and append one event while holding the shared storage lock."""
+    lock_token = storage._acquire_write_lock()
+    try:
+        records = storage.load_all()
+        if expected_version is not None:
+            from study_trace.versioning import require_if_match, value_etag
+
+            require_if_match(expected_version, value_etag(records))
+        event = builder(records)
+        records.insert(0, event)
+        storage._validate_records_for_save(records)
+        storage._save_all_while_locked(records)
+        return copy.deepcopy(event)
+    finally:
+        storage._release_write_lock(lock_token)
 
 
-def append_correction(
-    target: str | Mapping[str, Any],
+def _correction_event(
+    base: dict,
     changes: Mapping[str, Any],
     reason: str,
-    *,
-    records: list[dict] | None = None,
 ) -> dict:
-    """Append a field-allowlisted correction without replacing its target."""
-    base = _target(target, records)
     if not isinstance(changes, Mapping) or not changes:
         raise AuditEventError("修正必须包含至少一个允许字段")
     allowed = (
@@ -93,7 +103,12 @@ def append_correction(
         raise AuditEventError("计时器派生的 duration_hours 不可修正")
     if not isinstance(reason, str) or not reason.strip():
         raise AuditEventError("修正原因不能为空")
-    event = {
+    candidate = copy.deepcopy(base)
+    candidate.update(copy.deepcopy(dict(changes)))
+    issues = storage.validate_record(candidate)
+    if issues:
+        raise AuditEventError(f"修正后的记录无效: {issues[0]}")
+    return {
         "type": CORRECTION_TYPE,
         "authority": CORRECTION_AUTHORITY,
         "record_id": _event_id(),
@@ -103,19 +118,35 @@ def append_correction(
         "date": dt.date.today().isoformat(),
         "created_at": dt.datetime.now().astimezone().isoformat(),
     }
-    return _append(event, records)
 
 
-def append_revocation(
+def append_correction(
     target: str | Mapping[str, Any],
+    changes: Mapping[str, Any],
     reason: str,
     *,
     records: list[dict] | None = None,
-    approved_phases: set[int] | None = None,
+    expected_version: str | None = None,
 ) -> dict:
-    """Append one revocation for a confirmed closeout, rejecting duplicates."""
-    source = records if records is not None else storage.load_all()
-    base = _target(target, source)
+    """Append a field-allowlisted correction without replacing its target."""
+    if records is not None:
+        return _correction_event(_target(target, records), changes, reason)
+    return _persist(
+        lambda current: _correction_event(
+            _target(target, current),
+            changes,
+            reason,
+        ),
+        expected_version=expected_version,
+    )
+
+
+def _revocation_event(
+    base: dict,
+    reason: str,
+    source: list[dict],
+    approved_phases: set[int],
+) -> dict:
     if base.get("authority") != storage.CONFIRMED_CLOSEOUT_AUTHORITY:
         raise AuditEventError("只能撤销已确认的 closeout 记录")
     target_id = str(base["record_id"])
@@ -129,13 +160,7 @@ def append_revocation(
     if not isinstance(reason, str) or not reason.strip():
         raise AuditEventError("撤销原因不能为空")
     phase = phase_for_task(str(base.get("task_id") or ""))
-    if approved_phases is None:
-        try:
-            from study_trace.plan_progress import load_plan
-            approved_phases = {int(key) for key in load_plan().get("phase_approvals", {})}
-        except (OSError, ValueError):
-            approved_phases = set()
-    event = {
+    return {
         "type": REVOCATION_TYPE,
         "authority": REVOCATION_AUTHORITY,
         "record_id": _event_id(),
@@ -147,7 +172,40 @@ def append_revocation(
         "created_at": dt.datetime.now().astimezone().isoformat(),
         "reapproval_required": bool(phase is not None and phase in approved_phases),
     }
-    return _append(event, records)
+
+
+def append_revocation(
+    target: str | Mapping[str, Any],
+    reason: str,
+    *,
+    records: list[dict] | None = None,
+    approved_phases: set[int] | None = None,
+    expected_version: str | None = None,
+) -> dict:
+    """Append one revocation for a confirmed closeout, rejecting duplicates."""
+    if approved_phases is None:
+        try:
+            from study_trace.plan_progress import load_plan
+            approved_phases = {int(key) for key in load_plan().get("phase_approvals", {})}
+        except (OSError, ValueError):
+            approved_phases = set()
+    actual_approvals = set(approved_phases)
+    if records is not None:
+        return _revocation_event(
+            _target(target, records),
+            reason,
+            records,
+            actual_approvals,
+        )
+    return _persist(
+        lambda current: _revocation_event(
+            _target(target, current),
+            reason,
+            current,
+            actual_approvals,
+        ),
+        expected_version=expected_version,
+    )
 
 
 def effective_records(records: Iterable[dict]) -> list[dict]:
@@ -160,7 +218,7 @@ def effective_records(records: Iterable[dict]) -> list[dict]:
     items = [item for item in records if isinstance(item, dict)]
     bases = _base_records(items)
     corrected = {key: copy.deepcopy(value) for key, value in bases.items()}
-    revoked: dict[str, bool] = {}
+    revoked: dict[str, dict] = {}
     for item in reversed(items):
         target_id = str(item.get("target_record_id") or "")
         if item.get("type") == CORRECTION_TYPE and target_id in corrected:
@@ -168,7 +226,7 @@ def effective_records(records: Iterable[dict]) -> list[dict]:
             if isinstance(changes, dict):
                 corrected[target_id].update(copy.deepcopy(changes))
         elif item.get("type") == REVOCATION_TYPE and target_id in corrected:
-            revoked[target_id] = bool(item.get("reapproval_required"))
+            revoked[target_id] = item
     result: list[dict] = []
     for item in items:
         record_id = str(item.get("record_id") or "")
@@ -181,7 +239,13 @@ def effective_records(records: Iterable[dict]) -> list[dict]:
             continue
         projected = corrected.pop(record_id)
         if record_id in revoked:
+            event = revoked[record_id]
             projected["completion_revoked"] = True
-            projected["reapproval_required"] = revoked[record_id]
+            projected["reapproval_required"] = bool(
+                event.get("reapproval_required")
+            )
+            projected["completion_revoked_at"] = str(
+                event.get("created_at") or event.get("date") or ""
+            )
         result.append(projected)
     return result

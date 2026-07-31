@@ -44,3 +44,28 @@ The worktree contains substantial pre-existing dirty/untracked work. The Task
 projection changes in existing legacy files remain intentionally unstaged so
 they are not mixed with unrelated earlier migration work. They are present in
 the shared worktree and covered by the verification above.
+
+## Review Fixes
+
+The first task review rejected route-existence-only coverage and found missing
+persistence, draft, reapproval, and clean-boundary behavior. The fix pass added:
+
+- atomic audit persistence and in-lock ETag checks;
+- physical audit history/ETags, ordinary rest records, and strict Web exports;
+- draft recovery/discard and fail-closed migration preflight;
+- checkpoint reopening plus re-completion and timestamped manual reapproval;
+- browser path rejection and authenticated parity-route execution tests.
+
+RED: the expanded focused suite failed with 10 behavioral failures, including
+missing rest/draft routes, unchanged audit ETags, forged targets, and permanent
+reapproval blocking. A separate concurrency test failed because the record
+service did not accept or verify the reviewed version inside the storage lock.
+
+GREEN:
+
+- focused Task 6 suite: `27 passed` before the final concurrency additions;
+- full Python suite: `481 passed in 24.01s`;
+- `python -m compileall -q study_trace run.py`: passed;
+- raw integration: `37 passed, 0 failed`;
+- smoke learning loop: `state: pass`, exactly one checkpoint advanced;
+- `git diff --check`: passed (line-ending notices only).

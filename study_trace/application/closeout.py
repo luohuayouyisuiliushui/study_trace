@@ -116,6 +116,27 @@ def prepare_current_closeout(*, use_ai: bool) -> dict:
     }
 
 
+def recover_draft(draft_id: str) -> dict:
+    path = _draft_path(draft_id)
+    draft = closeout_domain.load_draft(path)
+    return {
+        "draft": _public_draft(draft),
+        "draft_path": path,
+        "version": resource_etag(path),
+    }
+
+
+def discard_draft(
+    draft_id: str,
+    *,
+    expected_version: str | None,
+) -> None:
+    path = _draft_path(draft_id)
+    require_if_match(expected_version, resource_etag(path))
+    closeout_domain.load_draft(path)
+    path.unlink()
+
+
 def confirm_current_closeout(
     draft_id: str,
     updates: dict[str, Any],

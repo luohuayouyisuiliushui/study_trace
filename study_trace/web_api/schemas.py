@@ -49,6 +49,7 @@ class CloseoutConfirmRequest(ApiModel):
 
 
 class OrdinaryRecordRequest(ApiModel):
+    type: Literal["study", "rest"] = "study"
     content: str = ""
     duration_hours: float | None = Field(default=None, ge=0)
     category: str = ""
@@ -70,6 +71,7 @@ class OrdinaryRecordRequest(ApiModel):
     blocker: str = ""
     next_checkpoint: str = ""
     notes: str = ""
+    rest_reason: str = ""
     record_date: str | None = None
 
 
