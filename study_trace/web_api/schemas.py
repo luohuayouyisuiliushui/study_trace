@@ -46,3 +46,51 @@ class CloseoutConfirmRequest(ApiModel):
     support_level: Literal["独立", "查文档", "与 AI 协作"] | None = None
     theory_gate_passed: bool
     theory_notes: str = ""
+
+
+class OrdinaryRecordRequest(ApiModel):
+    content: str = ""
+    duration_hours: float | None = Field(default=None, ge=0)
+    category: str = ""
+    stuck_point: str = ""
+    next_start: str = ""
+    blocks: list[int] = Field(default_factory=list)
+    sleep_hours: float | None = Field(default=None, ge=0)
+    mastery: int | None = Field(default=None, ge=1, le=5)
+    material_type: list[str] | None = None
+    action_type: list[str] | None = None
+    v7_task_ref: str | None = None
+    estimate_minutes: int | None = Field(default=None, ge=0)
+    outcome: Literal["done", "partial", "deferred", "blocked"] | None = None
+    variance_reason: str | None = None
+    task_mode: Literal["稳固", "挑战"] | None = None
+    support_level: Literal["独立", "查文档", "与 AI 协作"] | None = None
+    outcome_summary: str = ""
+    evidence: list[str] = Field(default_factory=list)
+    blocker: str = ""
+    next_checkpoint: str = ""
+    notes: str = ""
+    record_date: str | None = None
+
+
+class CorrectionRequest(ApiModel):
+    changes: dict
+    reason: str = Field(min_length=1)
+
+
+class RevocationRequest(ApiModel):
+    reason: str = Field(min_length=1)
+    checkpoint_confirmation: str = Field(min_length=1)
+
+
+class ReviewSaveRequest(ApiModel):
+    source_record_id: str
+    interval_days: int = Field(gt=0)
+    result: Literal["passed", "failed"]
+    evidence: list[str] = Field(min_length=1)
+    confirmed: bool
+    record_date: str | None = None
+
+
+class MigrationRequest(ApiModel):
+    confirmation: str
