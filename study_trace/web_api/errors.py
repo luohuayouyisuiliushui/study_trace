@@ -6,8 +6,11 @@ import secrets
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from study_trace import session_timer
+from study_trace.daily_plan import DailyPlanError
 from study_trace.web_api.etag import StateConflict
 
 
@@ -74,5 +77,47 @@ def register_error_handlers(app: FastAPI) -> None:
                 message=str(error),
                 status_code=409,
                 details={"currentEtag": error.current_etag},
+            ),
+        )
+
+    @app.exception_handler(DailyPlanError)
+    async def handle_daily_plan_error(request: Request, error: DailyPlanError):
+        return api_error_response(
+            request,
+            ApiError(
+                code="daily_plan_invalid",
+                message=str(error),
+                status_code=422,
+            ),
+        )
+
+    @app.exception_handler(session_timer.TimerError)
+    async def handle_timer_error(request: Request, error: session_timer.TimerError):
+        return api_error_response(
+            request,
+            ApiError(
+                code="timer_transition_invalid",
+                message=str(error),
+                status_code=409,
+            ),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(request: Request, error: RequestValidationError):
+        issues = [
+            {
+                "location": ".".join(str(part) for part in issue.get("loc", ())),
+                "message": str(issue.get("msg") or "请求字段无效"),
+                "type": str(issue.get("type") or "validation_error"),
+            }
+            for issue in error.errors()
+        ]
+        return api_error_response(
+            request,
+            ApiError(
+                code="request_validation_failed",
+                message="请求字段校验失败",
+                status_code=422,
+                details={"issues": issues},
             ),
         )

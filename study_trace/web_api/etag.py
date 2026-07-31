@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
+from typing import Any
 
 
 class StateConflict(RuntimeError):
@@ -28,6 +30,17 @@ def resource_etag(*paths: Path | str) -> str:
             digest.update(b"missing\0")
         digest.update(b"\0")
     return f'"sha256-{digest.hexdigest()}"'
+
+
+def value_etag(value: Any) -> str:
+    """Hash a JSON value using canonical object-key ordering."""
+    encoded = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f'"sha256-{hashlib.sha256(encoded).hexdigest()}"'
 
 
 def require_if_match(provided: str | None, current: str) -> None:

@@ -11,8 +11,16 @@ def _to_camel(value: str) -> str:
 
 
 class ApiModel(BaseModel):
-    model_config = ConfigDict(alias_generator=_to_camel, populate_by_name=True)
+    model_config = ConfigDict(
+        alias_generator=_to_camel,
+        populate_by_name=True,
+        extra="forbid",
+    )
 
 
 class SessionResponse(ApiModel):
     csrf_token: str
+
+
+class TimerStartRequest(ApiModel):
+    stop_at: str | None = None

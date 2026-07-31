@@ -47,3 +47,12 @@ def test_require_if_match_rejects_missing_or_stale_values(provided):
         require_if_match(provided, '"current"')
 
     assert captured.value.current_etag == '"current"'
+
+
+def test_value_etag_is_stable_for_equivalent_mapping_order():
+    from study_trace.web_api.etag import value_etag
+
+    first = value_etag({"state": "ready", "inputs": {"stop_at": None, "readiness": "low"}})
+    second = value_etag({"inputs": {"readiness": "low", "stop_at": None}, "state": "ready"})
+
+    assert first == second
