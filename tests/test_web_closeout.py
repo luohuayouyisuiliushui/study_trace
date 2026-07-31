@@ -117,3 +117,61 @@ def test_closeout_api_rejects_browser_session_and_evidence_injection(tmp_path: P
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "request_validation_failed"
     assert storage.load_all() == []
+
+
+def test_closeout_receipt_sanitizes_joplin_credentials(tmp_path: Path, monkeypatch):
+    card = _card(tmp_path)
+    client, settings = _client(monkeypatch, card)
+    green = tmp_path / "lab" / "evidence" / "cp01.txt"
+    green.parent.mkdir(parents=True)
+    green.write_text(GREEN_TEXT, encoding="utf-8")
+    _stop_matching_timer()
+    monkeypatch.setattr(
+        joplin_api,
+        "get_or_create_task_note",
+        lambda _task: (_ for _ in ()).throw(
+            joplin_api.JoplinError("http://127.0.0.1:41184/ping?token=SECRET&x=1")
+        ),
+    )
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        prepared = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": False},
+        )
+        response = client.post(
+            f"/api/v1/closeout/drafts/{prepared.json()['draft']['draft_id']}/confirm",
+            headers={**headers, "If-Match": prepared.headers["etag"]},
+            json={
+                "confirmed": True,
+                "outcome": "done",
+                "outcomeSummary": "完成预测与验证",
+                "blocker": "",
+                "supportLevel": "独立",
+                "theoryGatePassed": True,
+                "theoryNotes": "闭卷解释通过",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["joplin"]["state"] == "unavailable"
+    assert "SECRET" not in response.text
+    assert "token=" not in response.text.lower()
+    assert "127.0.0.1:41184" not in response.text
+
+
+def test_public_draft_sanitizes_legacy_joplin_error():
+    from study_trace.application import closeout as closeout_service
+
+    public = closeout_service._public_draft({
+        "draft_id": "draft-1",
+        "joplin_sync": {
+            "state": "failed",
+            "error": "http://127.0.0.1:41184/ping?token=SECRET",
+        },
+    })
+
+    assert public["joplin_sync"] == {"state": "failed", "error": "Joplin 同步失败"}

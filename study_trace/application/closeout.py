@@ -98,7 +98,14 @@ def _draft_path(draft_id: str) -> Path:
 
 
 def _public_draft(draft: dict) -> dict:
-    return {key: value for key, value in draft.items() if key != "source_bundle"}
+    public = {key: value for key, value in draft.items() if key != "source_bundle"}
+    sync = public.get("joplin_sync")
+    if isinstance(sync, dict) and sync.get("state") not in {"appended", "not_requested"}:
+        public["joplin_sync"] = {
+            "state": sync.get("state"),
+            "error": "Joplin 服务不可用" if sync.get("state") == "unavailable" else "Joplin 同步失败",
+        }
+    return public
 
 
 def prepare_current_closeout(*, use_ai: bool) -> dict:

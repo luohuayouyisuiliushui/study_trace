@@ -33,4 +33,4 @@ def check(request: Request):
 @router.post("/export", dependencies=[Depends(require_mutation)])
 def export():
     _text, path = service.plan_export()
-    return JSONResponse({"path": str(path), "download": path.name})
+    return JSONResponse({"download": path.name})

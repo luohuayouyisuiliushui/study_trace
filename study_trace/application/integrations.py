@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 
-def health() -> dict:
+def health(*, recent_service_errors: list[dict] | None = None) -> dict:
     return {
         "study_assistant": {
             "configured": bool(os.environ.get("STUDY_ASSISTANT_URL")),
@@ -18,5 +18,8 @@ def health() -> dict:
         },
         "joplin": {
             "configured": bool(os.environ.get("JOPLIN_TOKEN")),
+        },
+        "diagnostics": {
+            "recent_service_errors": recent_service_errors or [],
         },
     }

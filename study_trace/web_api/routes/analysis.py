@@ -47,4 +47,4 @@ def syllabus():
 @router.post("/report", dependencies=[Depends(require_mutation)])
 def report():
     _text, path = service.report()
-    return JSONResponse({"path": str(path), "download": path.name})
+    return JSONResponse({"download": path.name})

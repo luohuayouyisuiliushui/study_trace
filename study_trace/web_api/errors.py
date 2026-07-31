@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from study_trace import ai_checkin, session_timer
 from study_trace.daily_plan import DailyPlanError
+from study_trace.web_api import diagnostics
 from study_trace.web_api.etag import StateConflict
 from study_trace.workspace import WorkspaceError
 
@@ -42,6 +43,12 @@ def _request_id(request: Request) -> str:
 
 def api_error_response(request: Request, error: ApiError) -> JSONResponse:
     request_id = _request_id(request)
+    diagnostics.record(
+        request.app,
+        request_id=request_id,
+        code=error.code,
+        status=error.status_code,
+    )
     response = JSONResponse(
         status_code=error.status_code,
         content={

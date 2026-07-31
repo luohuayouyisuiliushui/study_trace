@@ -81,3 +81,29 @@ def test_malformed_draft_fails_migration_closed():
     assert preflight.status_code == 200
     assert preflight.json()["ok"] is False
     assert preflight.json()["undiscarded_drafts"] == ["broken.json"]
+
+
+def test_health_exposes_only_sanitized_diagnostics():
+    client, settings = _client()
+    with client:
+        session = client.get("/api/v1/session").json()
+        rejected = client.post(
+            "/api/v1/maintenance/migration",
+            headers={"Origin": settings.origin, "X-CSRF-Token": session["csrfToken"]},
+            json={"confirmation": "http://host/path?token=SECRET"},
+        )
+        response = client.get("/api/v1/integrations/health")
+
+    assert rejected.status_code == 422
+    assert response.status_code == 200
+    body = response.json()
+    assert body["diagnostics"] == {
+        "recent_service_errors": [{
+            "request_id": rejected.headers["X-Request-ID"],
+            "code": "migration_confirmation_invalid",
+            "status": 422,
+        }]
+    }
+    assert "path" not in response.text.lower()
+    assert "token" not in response.text.lower()
+    assert "SECRET" not in response.text

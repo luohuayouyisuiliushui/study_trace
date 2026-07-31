@@ -1,8 +1,9 @@
 """External integration availability without exposing credentials."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from study_trace.application import integrations as service
+from study_trace.web_api import diagnostics
 from study_trace.web_api.security import require_session
 
 
@@ -14,5 +15,5 @@ router = APIRouter(
 
 
 @router.get("/health")
-def health():
-    return service.health()
+def health(request: Request):
+    return service.health(recent_service_errors=diagnostics.recent(request.app))

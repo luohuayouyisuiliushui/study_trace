@@ -74,7 +74,7 @@ def checkin(
 @router.post("/export", dependencies=[Depends(require_mutation)])
 def export() -> JSONResponse:
     _text, path = service.export_csv()
-    return JSONResponse({"path": str(path), "download": path.name})
+    return JSONResponse({"download": path.name})
 
 
 @router.post("/{record_id}/corrections", dependencies=[Depends(require_mutation)])

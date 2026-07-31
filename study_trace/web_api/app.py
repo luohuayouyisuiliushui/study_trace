@@ -6,8 +6,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from study_trace.web_api.config import WebSettings
+from study_trace.web_api import diagnostics
 from study_trace.web_api.errors import register_error_handlers
-from study_trace.web_api.routes import analysis, closeout, daily, evidence, integrations, maintenance, plan, records, reviews, system, timer
+from study_trace.web_api.routes import analysis, closeout, daily, evidence, exports, integrations, maintenance, plan, records, reviews, system, timer
 from study_trace.web_api.security import install_security
 
 
@@ -20,6 +21,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if development else None,
     )
+    diagnostics.initialize(app)
     register_error_handlers(app)
     install_security(app, resolved)
     if development:
@@ -35,6 +37,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     app.include_router(timer.router)
     app.include_router(evidence.router)
     app.include_router(closeout.router)
+    app.include_router(exports.router)
     app.include_router(records.router)
     app.include_router(analysis.router)
     app.include_router(plan.router)

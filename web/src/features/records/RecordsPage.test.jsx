@@ -1,0 +1,79 @@
+import "@testing-library/jest-dom/vitest";
+
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+
+import RecordsPage from "./RecordsPage";
+
+
+function makeClient() {
+  const history = {
+    records: [{
+      record_id: "record-1",
+      type: "study",
+      date: "2026-08-01",
+      content: "线程复验",
+      authority: "confirmed_closeout_v1",
+      checkpoint_id: "phase2-t0-01-cp01",
+      outcome_summary: "完成旧结果复验",
+    }],
+    audit_events: [{ type: "record_correction", record_id: "event-1", target_record_id: "record-1", reason: "补充说明" }],
+  };
+  return {
+    request: vi.fn(async (path, options = {}) => {
+      if (path === "/api/v1/records" && !options.method) return { data: history, etag: '"records-1"' };
+      if (path === "/api/v1/records/log") return { data: { record: { record_id: "record-2" } }, etag: '"records-2"' };
+      if (path === "/api/v1/records/record-1/corrections") return { data: { event: { record_id: "event-2" } }, etag: '"records-2"' };
+      if (path === "/api/v1/records/record-1/revocations") return { data: { event: { record_id: "event-3" } }, etag: '"records-3"' };
+      if (path === "/api/v1/records/export") return { data: { download: "study_records.csv" }, etag: null };
+      throw new Error(`${path} ${options.method || "GET"}`);
+    }),
+  };
+}
+
+
+it("saves ordinary records without phase-two authority and exposes append-only history", async () => {
+  const client = makeClient();
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+  expect(await screen.findByText("线程复验")).toBeVisible();
+  expect(screen.getByText("补充说明")).toBeVisible();
+
+  await user.type(screen.getByRole("textbox", { name: "学习内容" }), "普通学习记录");
+  await user.click(screen.getByRole("checkbox", { name: "确认追加普通记录" }));
+  await user.click(screen.getByRole("button", { name: "保存普通记录" }));
+
+  const call = client.request.mock.calls.find(([path]) => path === "/api/v1/records/log");
+  expect(call[1]).toEqual(expect.objectContaining({ method: "POST", etag: '"records-1"' }));
+  for (const forbidden of ["authority", "taskId", "checkpointId", "checkpointResults", "sessionId", "theoryGatePassed"]) {
+    expect(call[1].body).not.toHaveProperty(forbidden);
+  }
+});
+
+
+it("submits allowlisted corrections and typed closeout revocations", async () => {
+  const client = makeClient();
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+  await screen.findByText("线程复验");
+
+  await user.click(screen.getByRole("button", { name: "纠正 record-1" }));
+  await user.type(screen.getByRole("textbox", { name: "更正值" }), "更准确的总结");
+  await user.type(screen.getByRole("textbox", { name: "更正原因" }), "事实更正");
+  await user.click(screen.getByRole("button", { name: "追加更正" }));
+  expect(client.request).toHaveBeenCalledWith("/api/v1/records/record-1/corrections", {
+    method: "POST",
+    etag: '"records-1"',
+    body: { changes: { outcome_summary: "更准确的总结" }, reason: "事实更正" },
+  });
+
+  await user.click(screen.getByRole("button", { name: "撤销 record-1" }));
+  await user.type(screen.getByRole("textbox", { name: "撤销原因" }), "证据不再可信");
+  await user.type(screen.getByRole("textbox", { name: "输入检查点 ID" }), "phase2-t0-01-cp01");
+  await user.click(screen.getByRole("button", { name: "确认追加撤销" }));
+  expect(client.request).toHaveBeenCalledWith("/api/v1/records/record-1/revocations", expect.objectContaining({
+    method: "POST",
+    body: { reason: "证据不再可信", checkpointConfirmation: "phase2-t0-01-cp01" },
+  }));
+});

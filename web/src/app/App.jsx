@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from "lucide-react";
 
 import { api } from "../api/client";
+import AnalysisPage from "../features/analysis/AnalysisPage";
+import PlanPage from "../features/plan/PlanPage";
+import RecordsPage from "../features/records/RecordsPage";
 import TodayPage from "../features/today/TodayPage";
+import ToolsPage from "../features/tools/ToolsPage";
 import AppShell from "./AppShell";
 
 
@@ -19,6 +23,13 @@ const ROUTE_TITLES = {
   "/analysis": "分析",
   "/plan": "计划与复习",
   "/tools": "工具",
+};
+
+const ROUTE_COMPONENTS = {
+  "/records": RecordsPage,
+  "/analysis": AnalysisPage,
+  "/plan": PlanPage,
+  "/tools": ToolsPage,
 };
 
 
@@ -56,6 +67,7 @@ export default function App({ initialStatus }) {
   const [status, setStatus] = useState(initialStatus ?? "loading");
   const [currentPath, setCurrentPath] = useState(globalThis.location.pathname);
   const [conflictToken, setConflictToken] = useState(0);
+  const FeaturePage = ROUTE_COMPONENTS[currentPath];
 
   useEffect(() => {
     api.setConflictHandler(() => setConflictToken((value) => value + 1));
@@ -77,7 +89,7 @@ export default function App({ initialStatus }) {
     <AppShell currentPath={currentPath} showDefaultTimer={currentPath !== "/" || status !== "ready"}>
       <StateNotice status={status} />
       {status === "ready" ? (
-        currentPath === "/" ? <TodayPage conflictToken={conflictToken} /> : <WorkspacePlaceholder title={ROUTE_TITLES[currentPath] || "未找到页面"} />
+        currentPath === "/" ? <TodayPage conflictToken={conflictToken} /> : FeaturePage ? <FeaturePage conflictToken={conflictToken} /> : <WorkspacePlaceholder title={ROUTE_TITLES[currentPath] || "未找到页面"} />
       ) : null}
     </AppShell>
   );
