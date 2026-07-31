@@ -81,3 +81,21 @@ it("shows stale-draft recovery and Joplin warning after durable save", () => {
   expect(screen.getByText("已写入主记录")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("Joplin 同步失败");
 });
+
+
+it("allows a recovered draft to be explicitly discarded", async () => {
+  const onDiscard = vi.fn().mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  render(
+    <CloseoutPanel
+      draft={draft}
+      onPrepare={vi.fn()}
+      onConfirm={vi.fn()}
+      onDiscard={onDiscard}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "丢弃草稿" }));
+
+  expect(onDiscard).toHaveBeenCalledOnce();
+});

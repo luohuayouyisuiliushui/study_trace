@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Cpu, FileText, Save } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cpu, FileText, Save, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 
@@ -19,6 +19,7 @@ export default function CloseoutPanel({
   busy = false,
   onPrepare,
   onConfirm,
+  onDiscard,
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [confirmed, setConfirmed] = useState(false);
@@ -125,9 +126,14 @@ export default function CloseoutPanel({
             <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
             我已审阅并确认写入主记录
           </label>
-          <button className="button button-danger" type="submit" disabled={!confirmed || busy}>
-            <Save aria-hidden="true" size={17} />确认写入主记录
-          </button>
+          <div className="panel-actions closeout-actions">
+            <button className="button button-secondary" type="button" disabled={busy} onClick={() => onDiscard?.()}>
+              <Trash2 aria-hidden="true" size={17} />丢弃草稿
+            </button>
+            <button className="button button-danger" type="submit" disabled={!confirmed || busy}>
+              <Save aria-hidden="true" size={17} />确认写入主记录
+            </button>
+          </div>
         </form>
       )}
     </section>

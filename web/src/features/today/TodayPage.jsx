@@ -25,6 +25,19 @@ function stopAtReached(stopAt, now) {
 }
 
 
+function draftIdFromLocation() {
+  return new URLSearchParams(globalThis.location.search).get("draft");
+}
+
+
+function rememberDraft(draftId) {
+  const url = new URL(globalThis.location.href);
+  if (draftId) url.searchParams.set("draft", draftId);
+  else url.searchParams.delete("draft");
+  globalThis.history.replaceState(globalThis.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+
 export default function TodayPage({ client = api, conflictToken = 0 }) {
   const [planResource, setPlanResource] = useState(null);
   const [timerResource, setTimerResource] = useState({ data: { state: "idle", elapsed_seconds: 0 }, etag: null, syncedAt: Date.now() });
@@ -55,6 +68,13 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
     setVerification(verificationResponse.data);
   }, [client]);
 
+  const recoverDraft = useCallback(async (draftId) => {
+    if (!draftId) return null;
+    const response = await client.request(`/api/v1/closeout/drafts/${encodeURIComponent(draftId)}`);
+    setDraftResource(response);
+    return response;
+  }, [client]);
+
   const refreshPlan = useCallback(async ({ refreshCheckpoint = true } = {}) => {
     const response = await client.request("/api/v1/daily-plan");
     setPlanResource(response);
@@ -77,6 +97,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
         setTimerResource({ ...timerResponse, syncedAt: Date.now() });
         if (planResponse.data?.state === "ready" && planResponse.data.cards?.length) {
           await loadCheckpointResources();
+          await recoverDraft(draftIdFromLocation());
         }
       } catch (requestError) {
         if (active) setError(requestError.message || "无法加载今日执行卡");
@@ -84,7 +105,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
     };
     load();
     return () => { active = false; };
-  }, [client, loadCheckpointResources]);
+  }, [client, loadCheckpointResources, recoverDraft]);
 
   useEffect(() => {
     const tick = globalThis.setInterval(() => setNow(Date.now()), 1000);
@@ -167,6 +188,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
         body: { useAi },
       }));
       setDraftResource(response);
+      rememberDraft(response.data?.draft?.draft_id);
       await reconcileTimer();
     } catch {
       // Error state is rendered above the work surface.
@@ -182,13 +204,35 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
       setReceipt(response.data);
       setDraftResource(null);
       setStaleDraft(false);
+      rememberDraft(null);
       await refreshPlan();
       await reconcileTimer();
     } catch (requestError) {
       if (requestError?.status === 409) {
-        setDraftResource(null);
         setStaleDraft(true);
+        try {
+          await recoverDraft(draftResource.data.draft.draft_id);
+        } catch {
+          setDraftResource(null);
+          rememberDraft(null);
+        }
       }
+    }
+  };
+
+  const discardCloseout = async () => {
+    const draftId = draftResource?.data?.draft?.draft_id;
+    if (!draftId) return;
+    try {
+      await runMutation(() => client.request(
+        `/api/v1/closeout/drafts/${encodeURIComponent(draftId)}`,
+        { method: "DELETE", etag: draftResource.etag },
+      ));
+      setDraftResource(null);
+      setStaleDraft(false);
+      rememberDraft(null);
+    } catch {
+      // runMutation has already refreshed stale state and surfaced the error.
     }
   };
 
@@ -257,6 +301,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
                 staleDraft={staleDraft}
                 onPrepare={prepareCloseout}
                 onConfirm={confirmCloseout}
+                onDiscard={discardCloseout}
                 busy={busy}
               />
             </div>

@@ -71,6 +71,7 @@ describe("Today daily loop", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.history.replaceState({}, "", "/");
   });
 
   it("recovers a running timer on load and exposes pause, resume, and stop", async () => {
@@ -233,6 +234,48 @@ describe("Today daily loop", () => {
 
     expect(client.request.mock.calls.filter(([path]) => path === "/api/v1/daily-plan")).toHaveLength(2);
     expect(client.request.mock.calls.filter(([path]) => path === "/api/v1/timer")).toHaveLength(2);
+  });
+
+  it("recovers a URL-addressed draft after reload and can explicitly discard it", async () => {
+    window.history.replaceState({}, "", "/?draft=draft-1");
+    const recoveredDraft = {
+      draft_id: "draft-1",
+      outcome: "partial",
+      outcome_summary: "保留的草稿",
+      blocker: "",
+      support_level: null,
+      theory_gate_passed: false,
+      theory_notes: "",
+      questions: [],
+      warnings: [],
+    };
+    const client = makeClient();
+    client.request.mockImplementation(async (path, options = {}) => {
+      if (path === "/api/v1/daily-plan") return { data: makePlan(), etag: '"plan"' };
+      if (path === "/api/v1/timer") return { data: { state: "stopped", elapsed_seconds: 30 }, etag: '"timer"' };
+      if (path === "/api/v1/evidence") return missingEvidence;
+      if (path === "/api/v1/evidence/verification") return { data: { status: "pass", errors: [] } };
+      if (path === "/api/v1/closeout/drafts/draft-1" && !options.method) {
+        return { data: { draft: recoveredDraft }, etag: '"draft"' };
+      }
+      if (path === "/api/v1/closeout/drafts/draft-1" && options.method === "DELETE") {
+        return { data: null, etag: null, status: 204 };
+      }
+      throw new Error(`${path} ${options.method || "GET"}`);
+    });
+    const user = userEvent.setup();
+
+    render(<TodayPage client={client} />);
+    expect(await screen.findByRole("textbox", { name: "实际完成" })).toHaveValue("保留的草稿");
+
+    await user.click(screen.getByRole("button", { name: "丢弃草稿" }));
+
+    expect(client.request).toHaveBeenCalledWith("/api/v1/closeout/drafts/draft-1", {
+      method: "DELETE",
+      etag: '"draft"',
+    });
+    expect(window.location.search).toBe("");
+    expect(await screen.findByRole("button", { name: "生成本地草稿" })).toBeVisible();
   });
 
   it("refreshes to only the adjacent checkpoint after a confirmed closeout", async () => {
