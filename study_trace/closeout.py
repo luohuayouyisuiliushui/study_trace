@@ -6,6 +6,7 @@ import datetime as dt
 from pathlib import Path
 
 from study_trace import ai_checkin, joplin_api
+from study_trace.task_projection import TASK_ATTEMPT_SCHEMA
 from study_trace.workspace import DEFAULT_WORK_ROOT
 
 
@@ -37,7 +38,7 @@ def load_draft(path: Path | str) -> dict:
 
 
 def _joplin_markdown(record: dict, draft: dict) -> str:
-    if record.get("record_schema") == "task-attempt-v2":
+    if record.get("record_schema") == TASK_ATTEMPT_SCHEMA:
         return "\n".join(
             [
                 f"## {dt.date.today().isoformat()} 任务能力收尾",

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 
+from study_trace.task_projection import review_priority_key
+
 
 LEGACY_MODEL = "checkpoint-closure-v1"
 CAPABILITY_MODEL = "task-capability-v1"
@@ -161,13 +163,7 @@ def select_action(
         if isinstance(state, dict)
     }
     if due:
-        due.sort(
-            key=lambda item: (
-                0 if item.get("kind") == "reinforcement" else 1,
-                str(item.get("due_date") or ""),
-                str(item.get("id") or ""),
-            )
-        )
+        due.sort(key=review_priority_key)
         item = due[0]
         return _apply_stop_boundary(
             _review_action(

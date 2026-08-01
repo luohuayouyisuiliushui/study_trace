@@ -6,6 +6,12 @@ import datetime as dt
 from collections.abc import Iterable
 
 from study_trace.learning_progress import CONFIRMED_AUTHORITY
+from study_trace.task_projection import (
+    TASK_ATTEMPT_AUTHORITY,
+    TASK_ATTEMPT_SCHEMA,
+    review_priority_key,
+    task_attempt_records,
+)
 
 
 REVIEW_AUTHORITY = "confirmed_review_v1"
@@ -162,24 +168,16 @@ def _adaptive_sources(
     records: list[dict],
     current_task_revisions: dict[str, int] | None = None,
 ) -> list[tuple[dict, str]]:
+    effective_attempts = task_attempt_records(
+        records, current_task_revisions=current_task_revisions
+    )
+    attempt_ids = {str(record.get("record_id") or "") for record in effective_attempts}
     attempts = [
         (index, record)
         for index, record in enumerate(records)
-        if record.get("type", "study") == "study"
-        and record.get("record_schema") == "task-attempt-v2"
-        and record.get("authority") == "confirmed_closeout_v2"
-        and not record.get("completion_revoked")
+        if str(record.get("record_id") or "") in attempt_ids
         and str(record.get("record_id") or "").strip()
-        and isinstance(record.get("task_revision"), int)
-        and not isinstance(record.get("task_revision"), bool)
     ]
-    if current_task_revisions is not None:
-        attempts = [
-            (index, record)
-            for index, record in attempts
-            if current_task_revisions.get(str(record.get("task_id") or ""))
-            == record.get("task_revision")
-        ]
     newest_revision: dict[str, int] = {}
     for _index, record in attempts:
         task_id = str(record.get("task_id") or "")
@@ -353,15 +351,7 @@ def project_review_queue(
         if failed_review_id:
             item["failed_review_id"] = failed_review_id
         queue.append(item)
-    return sorted(
-        queue,
-        key=lambda item: (
-            0 if item["kind"] == "reinforcement" else 1,
-            item["due_date"],
-            item["task_id"],
-            item["dimension"],
-        ),
-    )
+    return sorted(queue, key=review_priority_key)
 
 
 def build_review_record(
@@ -481,8 +471,8 @@ def _build_adaptive_review_record(
     ):
         raise ValueError("复习 evidence 必须是非空文本数组")
     if (
-        source_record.get("record_schema") != "task-attempt-v2"
-        or source_record.get("authority") != "confirmed_closeout_v2"
+        source_record.get("record_schema") != TASK_ATTEMPT_SCHEMA
+        or source_record.get("authority") != TASK_ATTEMPT_AUTHORITY
         or not str(source_record.get("record_id") or "").strip()
         or (dimension == "theory" and source_record.get("theory_result") != "passed")
         or (

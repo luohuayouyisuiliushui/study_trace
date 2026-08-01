@@ -16,6 +16,7 @@ from study_trace.audit_events import (
     phase_for_task,
 )
 from study_trace.study_record import build_study_record
+from study_trace.task_projection import task_revision_map
 
 
 ORDINARY_FIELDS = frozenset({
@@ -239,11 +240,7 @@ def due_reviews(
         list_records(),
         catalog["review_policy"],
         today or dt.date.today(),
-        current_task_revisions={
-            str(task["id"]): task["revision"]
-            for task in catalog["tasks"]
-            if isinstance(task, dict) and task.get("id")
-        },
+        current_task_revisions=task_revision_map(catalog["tasks"]),
     )
 
 
@@ -279,11 +276,7 @@ def save_review(
         dimension=values.get("dimension"),
         stage=values.get("stage"),
         action_kind=str(values.get("action_kind") or "review"),
-        current_task_revisions={
-            str(task["id"]): task["revision"]
-            for task in catalog["tasks"]
-            if isinstance(task, dict) and task.get("id")
-        },
+        current_task_revisions=task_revision_map(catalog["tasks"]),
     )
     saved = storage.add_record(
         record,

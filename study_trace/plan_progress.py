@@ -18,6 +18,8 @@ from datetime import datetime, date
 from pathlib import Path
 from typing import Optional
 
+from study_trace.task_projection import task_revision_map
+
 _DATA_DIR_ENV = "STUDY_TRACE_DATA_DIR"
 
 
@@ -414,11 +416,7 @@ def _phase_two_record_progress(records: list[dict], catalog: dict | None) -> dic
             records,
             catalog.get("review_policy", {}),
             date.today(),
-            current_task_revisions={
-                str(task["id"]): task["revision"]
-                for task in catalog.get("tasks", [])
-                if isinstance(task, dict) and task.get("id")
-            },
+            current_task_revisions=task_revision_map(catalog.get("tasks", [])),
         )
         tasks_done = sum(bool(state.get("complete")) for state in required_states)
         return {

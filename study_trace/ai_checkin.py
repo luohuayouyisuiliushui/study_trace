@@ -11,6 +11,10 @@ import uuid
 from pathlib import Path
 
 from study_trace import execution, green, session_timer, storage, study_record, task_evidence
+from study_trace.task_projection import (
+    TASK_ATTEMPT_AUTHORITY,
+    TASK_ATTEMPT_SCHEMA,
+)
 from study_trace.workspace import DEFAULT_WORK_ROOT, PracticeWorkspace, WorkspaceError
 
 
@@ -735,8 +739,8 @@ def _validate_capability_confirmed(
     return study_record.build_study_record(
         {
             "type": "study",
-            "record_schema": "task-attempt-v2",
-            "authority": "confirmed_closeout_v2",
+            "record_schema": TASK_ATTEMPT_SCHEMA,
+            "authority": TASK_ATTEMPT_AUTHORITY,
             "duration_hours": hours,
             "duration_source": "study_trace_timer",
             "blocks": [],

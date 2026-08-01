@@ -5,11 +5,16 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 
+from study_trace.task_projection import (
+    TASK_ATTEMPT_AUTHORITY as CONFIRMED_TASK_AUTHORITY,
+    TASK_ATTEMPT_SCHEMA as TASK_RECORD_SCHEMA,
+    task_attempt_records,
+    task_revision_map,
+)
+
 OUTCOMES = {"done", "partial", "deferred", "blocked"}
 LEGACY_MODEL = "checkpoint-closure-v1"
 CAPABILITY_MODEL = "task-capability-v1"
-CONFIRMED_TASK_AUTHORITY = "confirmed_closeout_v2"
-TASK_RECORD_SCHEMA = "task-attempt-v2"
 EVIDENCE_LEVELS = {"unverified": 0, "supported": 1, "independent": 2}
 
 
@@ -148,16 +153,19 @@ def _capability_records(task: dict, records: Iterable[dict]) -> tuple[list[dict]
     from study_trace.audit_events import effective_records
 
     task_records = records_for_task(effective_records(records), str(task["id"]))
+    current_ids = {
+        str(record.get("record_id") or "")
+        for record in task_attempt_records(
+            task_records,
+            current_task_revisions=task_revision_map([task]),
+        )
+    }
     current: list[dict] = []
     older: list[dict] = []
     for record in task_records:
         if record.get("completion_revoked"):
             continue
-        if (
-            record.get("authority") == CONFIRMED_TASK_AUTHORITY
-            and record.get("record_schema") == TASK_RECORD_SCHEMA
-            and record.get("task_revision") == task.get("revision")
-        ):
+        if str(record.get("record_id") or "") in current_ids:
             current.append(record)
         else:
             older.append(record)

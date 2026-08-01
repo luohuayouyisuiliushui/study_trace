@@ -15,6 +15,7 @@ from pathlib import Path
 
 from study_trace import actions, catalog as catalog_domain, review
 from study_trace import execution, storage, syllabus
+from study_trace.task_projection import task_revision_map
 from study_trace.workspace import PracticeWorkspace, WorkspaceError
 
 
@@ -164,11 +165,7 @@ def build_daily_plan(
         actual_records,
         catalog["review_policy"],
         target_date,
-        current_task_revisions={
-            str(task["id"]): task["revision"]
-            for task in catalog["tasks"]
-            if isinstance(task, dict) and task.get("id")
-        },
+        current_task_revisions=task_revision_map(catalog["tasks"]),
     )
     action = actions.select_action(
         catalog,
