@@ -1,8 +1,9 @@
-import { Download, FileClock, History, PenLine, RotateCcw, Save } from "lucide-react";
+import { Download, FileClock, History, PenLine, Save } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { downloadHref } from "../shared/StructuredData";
+import GuidedCheckin from "./GuidedCheckin";
 
 
 const EMPTY_FORM = {
@@ -14,9 +15,15 @@ const EMPTY_FORM = {
 };
 
 const ORDINARY_CORRECTIONS = [
-  "content", "category", "stuck_point", "next_start", "task_mode", "support_level",
-  "notes", "estimate_minutes", "variance_reason", "outcome", "outcome_summary", "blocker", "next_checkpoint",
+  "date", "content", "category", "blocks", "stuck_point", "next_start",
+  "task_mode", "support_level", "notes", "estimate_minutes", "variance_reason",
+  "outcome", "outcome_summary", "blocker", "next_checkpoint", "duration_hours",
 ];
+const CORRECTION_CHOICES = {
+  outcome: ["done", "partial", "deferred", "blocked"],
+  task_mode: ["稳固", "挑战"],
+  support_level: ["独立", "查文档", "与 AI 协作"],
+};
 
 
 function splitValues(value) {
@@ -43,6 +50,23 @@ function recordPayload(form) {
 }
 
 
+function correctionValue(field, value) {
+  if (field === "blocks") return splitValues(value).map(Number).filter(Number.isInteger);
+  if (field === "estimate_minutes") return Number.parseInt(value, 10);
+  if (field === "duration_hours") return Number(value);
+  return value;
+}
+
+
+function CorrectionInput({ field, value, onChange }) {
+  const choices = CORRECTION_CHOICES[field];
+  if (choices) return <select aria-label="更正值" value={value} onChange={(event) => onChange(event.target.value)}><option value="">请选择</option>{choices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select>;
+  if (field === "date") return <input aria-label="更正值" type="date" value={value} onChange={(event) => onChange(event.target.value)} />;
+  if (["estimate_minutes", "duration_hours"].includes(field)) return <input aria-label="更正值" type="number" min="0" step={field === "duration_hours" ? "0.1" : "1"} value={value} onChange={(event) => onChange(event.target.value)} />;
+  return <textarea aria-label="更正值" value={value} onChange={(event) => onChange(event.target.value)} />;
+}
+
+
 function RecordForm({ mode, busy, onSave }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [confirmed, setConfirmed] = useState(false);
@@ -51,7 +75,7 @@ function RecordForm({ mode, busy, onSave }) {
   return (
     <form className="operation-form" aria-label="记录表单" onSubmit={(event) => {
       event.preventDefault();
-      onSave(recordPayload(form)).then(() => {
+      onSave({ ...recordPayload(form), confirmed: true }).then(() => {
         setForm(EMPTY_FORM);
         setConfirmed(false);
       });
@@ -104,11 +128,11 @@ export default function RecordsPage({ client = api }) {
   const [resource, setResource] = useState(null);
   const [mode, setMode] = useState("log");
   const [action, setAction] = useState(null);
-  const [correction, setCorrection] = useState({ field: "outcome_summary", value: "", reason: "" });
-  const [revocation, setRevocation] = useState({ reason: "", checkpointConfirmation: "" });
+  const [correction, setCorrection] = useState({ field: "outcome_summary", value: "", reason: "", confirmed: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [download, setDownload] = useState(null);
+  const [filter, setFilter] = useState("");
 
   const load = useCallback(async () => {
     try { setResource(await client.request("/api/v1/records")); setError(""); }
@@ -124,22 +148,26 @@ export default function RecordsPage({ client = api }) {
   };
   const records = resource?.data?.records || [];
   const events = resource?.data?.audit_events || [];
+  const visibleRecords = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    if (!query) return records;
+    return records.filter((record) => [record.record_id, record.date, record.content, record.outcome_summary, record.rest_reason].some((value) => String(value || "").toLowerCase().includes(query)));
+  }, [filter, records]);
   const activeRecord = useMemo(() => records.find((item) => item.record_id === action?.recordId), [action, records]);
 
   return (
     <section className="workspace-view feature-page">
-      <header className="view-heading feature-heading"><div><p className="eyebrow">追加式事实记录</p><h1>记录</h1></div><button className="button button-secondary" type="button" onClick={async () => { const response = await client.request("/api/v1/records/export", { method: "POST" }); setDownload(response.data?.download || null); }}><Download aria-hidden="true" size={17} />导出 CSV</button></header>
+      <header className="view-heading feature-heading"><div><p className="eyebrow">追加式事实记录</p><h1>记录</h1></div><button className="button button-secondary" type="button" disabled={busy} onClick={async () => { setBusy(true); setError(""); try { const response = await client.request("/api/v1/records/export", { method: "POST" }); setDownload(response.data?.download || null); } catch (requestError) { setError(requestError.message || "导出失败"); } finally { setBusy(false); } }}><Download aria-hidden="true" size={17} />导出 CSV</button></header>
       {error ? <div className="inline-alert" role="alert">{error}</div> : null}
       {download && downloadHref(download) ? <a className="download-link" href={downloadHref(download)}>下载 {download}</a> : null}
       <div className="segmented-control" aria-label="记录方式"><button type="button" aria-pressed={mode === "log"} onClick={() => setMode("log")}>普通记录</button><button type="button" aria-pressed={mode === "checkin"} onClick={() => setMode("checkin")}>引导式记录</button></div>
-      <RecordForm mode={mode} busy={busy} onSave={(body) => mutate(`/api/v1/records/${mode}`, { method: "POST", etag: resource?.etag, body }).catch(() => {})} />
+      {mode === "log" ? <RecordForm mode={mode} busy={busy} onSave={(body) => mutate("/api/v1/records/log", { method: "POST", etag: resource?.etag, body }).catch(() => {})} /> : <GuidedCheckin client={client} recordsEtag={resource?.etag} busy={busy} onSaved={load} onError={setError} />}
 
-      <section className="feature-band" aria-labelledby="history-title"><div className="section-title"><History aria-hidden="true" size={18} /><h2 id="history-title">记录历史</h2></div>
-        {!resource ? <p className="empty-copy">正在加载记录</p> : records.length ? <div className="record-list">{records.map((record) => <article className="record-row" key={record.record_id}><div><strong>{record.content || record.outcome_summary || record.rest_reason || record.type}</strong><span>{record.date || "未标日期"} · {record.record_id}</span></div><div className="row-actions"><button className="icon-button" type="button" title={`纠正 ${record.record_id}`} aria-label={`纠正 ${record.record_id}`} onClick={() => setAction({ kind: "correction", recordId: record.record_id })}><PenLine aria-hidden="true" size={16} /></button>{record.authority === "confirmed_closeout_v1" ? <button className="icon-button danger-icon" type="button" title={`撤销 ${record.record_id}`} aria-label={`撤销 ${record.record_id}`} onClick={() => setAction({ kind: "revocation", recordId: record.record_id })}><RotateCcw aria-hidden="true" size={16} /></button> : null}</div></article>)}</div> : <p className="empty-copy">暂无记录</p>}
+      <section className="feature-band" aria-labelledby="history-title"><div className="section-title"><History aria-hidden="true" size={18} /><h2 id="history-title">记录历史</h2></div><label>筛选记录<input aria-label="筛选记录" type="search" value={filter} onChange={(event) => setFilter(event.target.value)} /></label>
+        {!resource ? <p className="empty-copy">正在加载记录</p> : visibleRecords.length ? <div className="record-list">{visibleRecords.map((record) => <article className="record-row" key={record.record_id}><div><strong>{record.content || record.outcome_summary || record.rest_reason || record.type}</strong><span>{record.date || "未标日期"} · {record.record_id}</span></div><div className="row-actions"><button className="icon-button" type="button" title={`纠正 ${record.record_id}`} aria-label={`纠正 ${record.record_id}`} onClick={() => { setAction({ kind: "correction", recordId: record.record_id }); setCorrection({ field: "outcome_summary", value: "", reason: "", confirmed: false }); }}><PenLine aria-hidden="true" size={16} /></button></div></article>)}</div> : <p className="empty-copy">暂无匹配记录</p>}
       </section>
 
-      {action?.kind === "correction" && activeRecord ? <section className="action-panel"><h2>追加更正</h2><label>更正字段<select value={correction.field} onChange={(event) => setCorrection((current) => ({ ...current, field: event.target.value }))}>{(activeRecord.authority === "confirmed_closeout_v1" ? ["outcome_summary", "blocker", "notes"] : ORDINARY_CORRECTIONS).map((field) => <option key={field} value={field}>{field}</option>)}</select></label><label>更正值<textarea aria-label="更正值" value={correction.value} onChange={(event) => setCorrection((current) => ({ ...current, value: event.target.value }))} /></label><label>更正原因<textarea aria-label="更正原因" value={correction.reason} onChange={(event) => setCorrection((current) => ({ ...current, reason: event.target.value }))} /></label><div className="panel-actions"><button type="button" className="button button-secondary" onClick={() => setAction(null)}>取消</button><button type="button" className="button button-primary" disabled={!correction.reason.trim() || busy} onClick={() => mutate(`/api/v1/records/${activeRecord.record_id}/corrections`, { method: "POST", etag: resource.etag, body: { changes: { [correction.field]: correction.value }, reason: correction.reason } }).then(() => setAction(null)).catch(() => {})}>追加更正</button></div></section> : null}
-      {action?.kind === "revocation" && activeRecord ? <section className="action-panel danger-panel"><h2>撤销检查点完成事件</h2><label>撤销原因<textarea aria-label="撤销原因" value={revocation.reason} onChange={(event) => setRevocation((current) => ({ ...current, reason: event.target.value }))} /></label><label>输入检查点 ID<input aria-label="输入检查点 ID" value={revocation.checkpointConfirmation} onChange={(event) => setRevocation((current) => ({ ...current, checkpointConfirmation: event.target.value }))} /></label><div className="panel-actions"><button type="button" className="button button-secondary" onClick={() => setAction(null)}>取消</button><button type="button" className="button button-danger" disabled={busy || !revocation.reason.trim() || revocation.checkpointConfirmation !== activeRecord.checkpoint_id} onClick={() => mutate(`/api/v1/records/${activeRecord.record_id}/revocations`, { method: "POST", etag: resource.etag, body: revocation }).then(() => setAction(null)).catch(() => {})}>确认追加撤销</button></div></section> : null}
+      {action?.kind === "correction" && activeRecord ? <section className="action-panel"><h2>追加更正</h2><label>更正字段<select aria-label="更正字段" value={correction.field} onChange={(event) => setCorrection((current) => ({ ...current, field: event.target.value, value: "", confirmed: false }))}>{(activeRecord.authority === "confirmed_closeout_v1" ? ["outcome_summary", "blocker", "notes"] : ORDINARY_CORRECTIONS).map((field) => <option key={field} value={field}>{field}</option>)}</select></label><label>更正值<CorrectionInput field={correction.field} value={correction.value} onChange={(value) => setCorrection((current) => ({ ...current, value, confirmed: false }))} /></label><label>更正原因<textarea aria-label="更正原因" value={correction.reason} onChange={(event) => setCorrection((current) => ({ ...current, reason: event.target.value, confirmed: false }))} /></label><label className="check-row"><input type="checkbox" aria-label="确认追加更正" checked={correction.confirmed} onChange={(event) => setCorrection((current) => ({ ...current, confirmed: event.target.checked }))} />确认追加更正</label><div className="panel-actions"><button type="button" className="button button-secondary" onClick={() => { setAction(null); setCorrection({ field: "outcome_summary", value: "", reason: "", confirmed: false }); }}>取消</button><button type="button" className="button button-primary" disabled={!correction.reason.trim() || !correction.value || !correction.confirmed || busy} onClick={() => mutate(`/api/v1/records/${activeRecord.record_id}/corrections`, { method: "POST", etag: resource.etag, body: { changes: { [correction.field]: correctionValue(correction.field, correction.value) }, reason: correction.reason, confirmed: true } }).then(() => { setAction(null); setCorrection({ field: "outcome_summary", value: "", reason: "", confirmed: false }); }).catch(() => {})}>追加更正</button></div></section> : null}
 
       <section className="feature-band" aria-labelledby="audit-title"><div className="section-title"><FileClock aria-hidden="true" size={18} /><h2 id="audit-title">审计事件</h2></div>{events.length ? <div className="record-list">{events.map((event) => <article className="record-row" key={event.record_id}><div><strong>{event.type}</strong><span>{event.target_record_id}</span><p>{event.reason}</p></div></article>)}</div> : <p className="empty-copy">暂无更正或撤销事件</p>}</section>
     </section>

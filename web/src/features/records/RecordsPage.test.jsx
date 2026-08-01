@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import RecordsPage from "./RecordsPage";
 
 
-function makeClient() {
+function makeClient(recordOverrides = {}) {
   const history = {
     records: [{
       record_id: "record-1",
@@ -17,6 +17,7 @@ function makeClient() {
       authority: "confirmed_closeout_v1",
       checkpoint_id: "phase2-t0-01-cp01",
       outcome_summary: "完成旧结果复验",
+      ...recordOverrides,
     }],
     audit_events: [{ type: "record_correction", record_id: "event-1", target_record_id: "record-1", reason: "补充说明" }],
   };
@@ -24,6 +25,13 @@ function makeClient() {
     request: vi.fn(async (path, options = {}) => {
       if (path === "/api/v1/records" && !options.method) return { data: history, etag: '"records-1"' };
       if (path === "/api/v1/records/log") return { data: { record: { record_id: "record-2" } }, etag: '"records-2"' };
+      if (path === "/api/v1/records/checkin/preview") {
+        const answers = options.body?.answers || {};
+        if (!answers.type) return { data: { questions: [{ key: "type", prompt: "学习还是休息？", required: true, choices: ["study", "rest"] }], review: { ready: false } } };
+        if (!answers.content) return { data: { questions: [{ key: "content", prompt: "实际做了什么？", required: true, choices: [] }], review: { ready: false } } };
+        return { data: { questions: [], review: { ready: true, record: { type: "study", content: answers.content }, warnings: [] } } };
+      }
+      if (path === "/api/v1/records/checkin") return { data: { record: { record_id: "record-3" } }, etag: '"records-3"' };
       if (path === "/api/v1/records/record-1/corrections") return { data: { event: { record_id: "event-2" } }, etag: '"records-2"' };
       if (path === "/api/v1/records/record-1/revocations") return { data: { event: { record_id: "event-3" } }, etag: '"records-3"' };
       if (path === "/api/v1/records/export") return { data: { download: "study_records.csv" }, etag: null };
@@ -49,6 +57,36 @@ it("saves ordinary records without phase-two authority and exposes append-only h
   for (const forbidden of ["authority", "taskId", "checkpointId", "checkpointResults", "sessionId", "theoryGatePassed"]) {
     expect(call[1].body).not.toHaveProperty(forbidden);
   }
+  expect(call[1].body.confirmed).toBe(true);
+});
+
+
+it("runs guided checkin questions and saves only its reviewed draft", async () => {
+  const client = makeClient();
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+  await screen.findByText("线程复验");
+
+  await user.click(screen.getByRole("button", { name: "引导式记录" }));
+  expect(await screen.findByText("学习还是休息？")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("当前回答"), "study");
+  await user.click(screen.getByRole("button", { name: "提交回答" }));
+  expect(await screen.findByText("实际做了什么？")).toBeVisible();
+  await user.type(screen.getByLabelText("当前回答"), "完成线程复验");
+  await user.click(screen.getByRole("button", { name: "提交回答" }));
+
+  expect(await screen.findByText("引导式草稿")).toBeVisible();
+  expect(screen.getByText("完成线程复验")).toBeVisible();
+  const save = screen.getByRole("button", { name: "保存引导式记录" });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: "确认保存引导式草稿" }));
+  await user.click(save);
+
+  expect(client.request).toHaveBeenCalledWith("/api/v1/records/checkin", {
+    method: "POST",
+    etag: '"records-1"',
+    body: { answers: { type: "study", content: "完成线程复验" }, confirmed: true },
+  });
 });
 
 
@@ -61,19 +99,36 @@ it("submits allowlisted corrections and typed closeout revocations", async () =>
   await user.click(screen.getByRole("button", { name: "纠正 record-1" }));
   await user.type(screen.getByRole("textbox", { name: "更正值" }), "更准确的总结");
   await user.type(screen.getByRole("textbox", { name: "更正原因" }), "事实更正");
+  expect(screen.getByRole("button", { name: "追加更正" })).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: "确认追加更正" }));
   await user.click(screen.getByRole("button", { name: "追加更正" }));
   expect(client.request).toHaveBeenCalledWith("/api/v1/records/record-1/corrections", {
     method: "POST",
     etag: '"records-1"',
-    body: { changes: { outcome_summary: "更准确的总结" }, reason: "事实更正" },
+    body: { changes: { outcome_summary: "更准确的总结" }, reason: "事实更正", confirmed: true },
   });
+  expect(screen.queryByRole("button", { name: "撤销 record-1" })).not.toBeInTheDocument();
+});
 
-  await user.click(screen.getByRole("button", { name: "撤销 record-1" }));
-  await user.type(screen.getByRole("textbox", { name: "撤销原因" }), "证据不再可信");
-  await user.type(screen.getByRole("textbox", { name: "输入检查点 ID" }), "phase2-t0-01-cp01");
-  await user.click(screen.getByRole("button", { name: "确认追加撤销" }));
-  expect(client.request).toHaveBeenCalledWith("/api/v1/records/record-1/revocations", expect.objectContaining({
-    method: "POST",
-    body: { reason: "证据不再可信", checkpointConfirmation: "phase2-t0-01-cp01" },
+
+it("filters history and parses typed ordinary-record corrections", async () => {
+  const client = makeClient({ authority: undefined });
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+  await screen.findByText("线程复验");
+
+  await user.type(screen.getByRole("searchbox", { name: "筛选记录" }), "不存在");
+  expect(screen.queryByText("线程复验")).not.toBeInTheDocument();
+  await user.clear(screen.getByRole("searchbox", { name: "筛选记录" }));
+
+  await user.click(screen.getByRole("button", { name: "纠正 record-1" }));
+  await user.selectOptions(screen.getByLabelText("更正字段"), "blocks");
+  await user.type(screen.getByLabelText("更正值"), "2, 4");
+  await user.type(screen.getByLabelText("更正原因"), "补齐学习块");
+  await user.click(screen.getByRole("checkbox", { name: "确认追加更正" }));
+  await user.click(screen.getByRole("button", { name: "追加更正" }));
+
+  expect(client.request).toHaveBeenCalledWith("/api/v1/records/record-1/corrections", expect.objectContaining({
+    body: { changes: { blocks: [2, 4] }, reason: "补齐学习块", confirmed: true },
   }));
 });

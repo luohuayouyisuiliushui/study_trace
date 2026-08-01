@@ -13,6 +13,8 @@ from study_trace.web_api.etag import require_if_match, value_etag
 from study_trace.web_api.errors import ApiError
 from study_trace.web_api.schemas import (
     CorrectionRequest,
+    GuidedCheckinPreviewRequest,
+    GuidedCheckinSaveRequest,
     OrdinaryRecordRequest,
     RevocationRequest,
 )
@@ -39,13 +41,17 @@ def _save(
     if_match: str | None,
 ) -> JSONResponse:
     require_if_match(if_match, _version())
-    fields = values.model_dump(exclude={"record_date"}, exclude_unset=True)
-    save = (
-        service.create_checkin
-        if action == "checkin"
-        else service.create_ordinary_record
+    if values.confirmed is not True:
+        raise ApiError(
+            code="record_confirmation_required",
+            message="保存记录前需要明确确认",
+            status_code=422,
+        )
+    fields = values.model_dump(
+        exclude={"confirmed", "record_date"},
+        exclude_unset=True,
     )
-    record = save(
+    record = service.create_ordinary_record(
         fields,
         record_date=values.record_date,
         expected_version=if_match,
@@ -63,12 +69,57 @@ def log(
     return _save(body, "log", if_match)
 
 
+@router.post("/checkin/preview", dependencies=[Depends(require_mutation)])
+def checkin_preview(body: GuidedCheckinPreviewRequest):
+    try:
+        return service.preview_checkin(body.answers)
+    except ValueError as error:
+        raise ApiError(
+            code="checkin_answer_invalid",
+            message=str(error),
+            status_code=422,
+        ) from error
+
+
 @router.post("/checkin", status_code=201, dependencies=[Depends(require_mutation)])
 def checkin(
-    body: OrdinaryRecordRequest,
+    body: GuidedCheckinSaveRequest,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
-    return _save(body, "checkin", if_match)
+    require_if_match(if_match, _version())
+    if body.confirmed is not True:
+        raise ApiError(
+            code="checkin_confirmation_required",
+            message="保存引导式记录前需要明确确认",
+            status_code=422,
+        )
+    try:
+        record = service.create_checkin(
+            body.answers,
+            confirmed=True,
+            expected_version=if_match,
+        )
+    except ValueError as error:
+        raise ApiError(
+            code="checkin_invalid",
+            message=str(error),
+            status_code=422,
+        ) from error
+    response = JSONResponse({"record": record}, status_code=201)
+    response.headers["ETag"] = _version()
+    return response
+
+
+@router.get("/{record_id}/revocation-preview", dependencies=[Depends(require_session)])
+def preview_revocation(record_id: str):
+    try:
+        return service.revocation_preview(record_id)
+    except (ValueError, AuditEventError) as error:
+        raise ApiError(
+            code="revocation_preview_invalid",
+            message=str(error),
+            status_code=422,
+        ) from error
 
 
 @router.post("/export", dependencies=[Depends(require_mutation)])
@@ -84,6 +135,12 @@ def correct(
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
     require_if_match(if_match, _version())
+    if body.confirmed is not True:
+        raise ApiError(
+            code="correction_confirmation_required",
+            message="追加更正前需要明确确认",
+            status_code=422,
+        )
     try:
         event = service.append_correction(
             record_id,

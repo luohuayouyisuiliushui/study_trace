@@ -26,6 +26,10 @@ export default function PlanPage({ client = api }) {
   }, [client]);
   useEffect(() => { load(); }, [load]);
   const firstReview = reviews[0];
+  const firstReviewId = firstReview ? `${firstReview.source_record_id}:${firstReview.interval_days}` : "";
+  useEffect(() => {
+    setReviewForm({ result: "passed", evidence: "", confirmed: false });
+  }, [firstReviewId]);
   const run = async (operation) => { setBusy(true); setError(""); try { return await operation(); } catch (requestError) { setError(requestError.message || "操作失败"); throw requestError; } finally { setBusy(false); } };
   return (
     <section className="workspace-view feature-page">

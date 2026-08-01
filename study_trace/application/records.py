@@ -7,12 +7,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from study_trace import analyze, review, storage
+from study_trace import analyze, dialogue, review, storage, syllabus
 from study_trace.audit_events import (
     EVENT_TYPES,
     append_correction,
     append_revocation,
     effective_records,
+    phase_for_task,
 )
 from study_trace.study_record import build_study_record
 
@@ -108,17 +109,97 @@ def create_ordinary_record(
 
 
 def create_checkin(
-    values: dict[str, Any],
+    answers: dict[str, Any],
     *,
-    record_date: str | None = None,
+    confirmed: bool,
     expected_version: str | None = None,
 ) -> dict:
-    """Structured non-interactive counterpart to the guided checkin save."""
-    return create_ordinary_record(
-        values,
-        record_date=record_date,
+    """Persist one reviewed guided-checkin draft under the records ETag."""
+    if confirmed is not True:
+        raise dialogue.ConfirmationRequired()
+    checkin = dialogue.DialogueCheckin(
+        answers=answers,
+        assistant_hours=_today_assistant_hours(),
+    )
+    record = checkin.build_draft()
+    saved = storage.add_record(
+        record,
+        record_date=str(answers.get("record_date") or "") or None,
         expected_version=expected_version,
     )
+    try:
+        storage.write_marker()
+    except Exception:
+        pass
+    return saved if isinstance(saved, dict) else record
+
+
+def _today_assistant_hours() -> float | None:
+    try:
+        value = syllabus.get_today_assistant_time().get("hours")
+    except Exception:
+        return None
+    return (
+        float(value)
+        if isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+        else None
+    )
+
+
+def preview_checkin(answers: dict[str, Any]) -> dict:
+    """Return conditional questions and the non-authoritative review draft."""
+    assistant_hours = _today_assistant_hours()
+    checkin = dialogue.DialogueCheckin(
+        answers=answers,
+        assistant_hours=assistant_hours,
+    )
+    return {
+        "questions": dialogue.get_question_schema(
+            answers,
+            assistant_hours=assistant_hours,
+        ),
+        "review": checkin.review(),
+    }
+
+
+def revocation_preview(record_id: str) -> dict:
+    """Describe the completion and approval effects before revocation."""
+    records = raw_records()
+    target = next(
+        (
+            item
+            for item in records
+            if isinstance(item, dict) and item.get("record_id") == record_id
+        ),
+        None,
+    )
+    if target is None:
+        raise ValueError("找不到要撤销的记录")
+    try:
+        from study_trace.plan_progress import load_plan
+
+        approvals = {int(key) for key in load_plan().get("phase_approvals", {})}
+    except (OSError, TypeError, ValueError):
+        approvals = set()
+    event = append_revocation(
+        target,
+        "preview",
+        records=records,
+        approved_phases=approvals,
+    )
+    phase_id = phase_for_task(str(target.get("task_id") or ""))
+    return {
+        "record_id": record_id,
+        "task_id": str(target.get("task_id") or ""),
+        "impact": {
+            "checkpoint_id": str(target.get("checkpoint_id") or ""),
+            "checkpoint_will_reopen": True,
+            "phase_id": phase_id,
+            "reapproval_required": bool(event.get("reapproval_required")),
+        },
+    }
 
 
 def export_csv() -> tuple[str, Path]:
@@ -184,6 +265,8 @@ __all__ = [
     "export_csv",
     "history",
     "list_records",
+    "preview_checkin",
     "raw_records",
+    "revocation_preview",
     "save_review",
 ]

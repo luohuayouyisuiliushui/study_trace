@@ -49,6 +49,7 @@ class CloseoutConfirmRequest(ApiModel):
 
 
 class OrdinaryRecordRequest(ApiModel):
+    confirmed: bool
     type: Literal["study", "rest"] = "study"
     content: str = ""
     duration_hours: float | None = Field(default=None, ge=0)
@@ -78,6 +79,16 @@ class OrdinaryRecordRequest(ApiModel):
 class CorrectionRequest(ApiModel):
     changes: dict
     reason: str = Field(min_length=1)
+    confirmed: bool
+
+
+class GuidedCheckinPreviewRequest(ApiModel):
+    answers: dict
+
+
+class GuidedCheckinSaveRequest(ApiModel):
+    answers: dict
+    confirmed: bool
 
 
 class RevocationRequest(ApiModel):

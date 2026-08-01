@@ -63,3 +63,35 @@ Status: DONE_WITH_CONCERNS
   before Task 10 acceptance rather than silently treated as covered.
 - No Playwright `test:e2e` script exists in `web/package.json`, so the specified
   end-to-end browser verification cannot be run in this repository state.
+
+## Task Review Findings To Fix
+
+- Implement a real guided check-in flow with conditional questions and draft review.
+- Move closeout revocation into Tools and preview checkpoint/phase impact before submit.
+- Use typed controls and complete allowlisted fields for corrections.
+- Reset evidence and explicit confirmation for every review queue item.
+- Route CSV export through shared busy/error handling.
+- Enforce ordinary-record and correction confirmation in the backend request contract.
+
+## Follow-up Fix Evidence
+
+- Added a real guided check-in preview/save flow with conditional questions,
+  draft review, and a separate save confirmation.
+- Moved revocation to Tools with a read-only checkpoint/phase impact preview;
+  the final request still requires the typed checkpoint ID.
+- Added typed correction controls, the complete ordinary-record allowlist, and
+  a separate `确认追加更正` checkbox whose state resets when the correction
+  changes or closes.
+- Reset review evidence and confirmation whenever the queue head changes and
+  routed CSV export through the shared busy/error state.
+- Enforced `confirmed: true` in the backend contracts for ordinary records,
+  guided check-ins, and corrections.
+
+Fresh verification after the follow-up fixes:
+
+- `npm run test -- --run src/features/records/RecordsPage.test.jsx` - 4 passed
+- `npm run lint` - passed
+- `npm run test` - 10 files, 37 tests passed
+- `npm run build` - passed
+- `npm audit` - 0 vulnerabilities
+- `python -m pytest -q tests/test_web_exports.py tests/test_web_security.py tests/test_web_cli_parity.py tests/test_web_maintenance.py tests/test_web_closeout.py` - 40 passed

@@ -67,7 +67,12 @@ def test_ordinary_rest_record_is_saved_without_phase_two_authority():
         saved = client.post(
             "/api/v1/records/log",
             headers={**headers, "If-Match": history.headers["etag"]},
-            json={"type": "rest", "restReason": "recovery", "notes": "sleep"},
+            json={
+                "type": "rest",
+                "restReason": "recovery",
+                "notes": "sleep",
+                "confirmed": True,
+            },
         )
 
     assert saved.status_code == 201
@@ -75,6 +80,126 @@ def test_ordinary_rest_record_is_saved_without_phase_two_authority():
     assert saved.json()["record"]["rest_reason"] == "recovery"
     assert "authority" not in saved.json()["record"]
     assert storage.load_all()[0]["type"] == "rest"
+
+
+def test_ordinary_records_and_corrections_require_backend_confirmation():
+    base = storage.add_record({
+        "type": "study",
+        "content": "base",
+        "category": "coding",
+        "blocks": [],
+        "record_id": "ordinary-1",
+    })
+    client, settings = _client()
+    with client:
+        headers = _headers(client, settings)
+        history = client.get("/api/v1/records")
+        unconfirmed_log = client.post(
+            "/api/v1/records/log",
+            headers={**headers, "If-Match": history.headers["etag"]},
+            json={"type": "study", "content": "not saved", "confirmed": False},
+        )
+        unconfirmed_correction = client.post(
+            f"/api/v1/records/{base['record_id']}/corrections",
+            headers={**headers, "If-Match": history.headers["etag"]},
+            json={
+                "changes": {"content": "not corrected"},
+                "reason": "not confirmed",
+                "confirmed": False,
+            },
+        )
+
+    assert unconfirmed_log.status_code == 422
+    assert unconfirmed_log.json()["error"]["code"] == "record_confirmation_required"
+    assert unconfirmed_correction.status_code == 422
+    assert unconfirmed_correction.json()["error"]["code"] == "correction_confirmation_required"
+    assert storage.load_all() == [base]
+
+
+def test_guided_checkin_previews_conditional_questions_before_confirmed_save():
+    answers = {
+        "type": "study",
+        "record_date": "2026-08-01",
+        "content": "复验线程生命周期",
+        "duration_hours": 0.5,
+        "blocker": "无",
+        "evidence": [],
+    }
+    client, settings = _client()
+    with client:
+        headers = _headers(client, settings)
+        first = client.post(
+            "/api/v1/records/checkin/preview",
+            headers=headers,
+            json={"answers": {}},
+        )
+        preview = client.post(
+            "/api/v1/records/checkin/preview",
+            headers=headers,
+            json={"answers": answers},
+        )
+        history = client.get("/api/v1/records")
+        rejected = client.post(
+            "/api/v1/records/checkin",
+            headers={**headers, "If-Match": history.headers["etag"]},
+            json={"answers": answers, "confirmed": False},
+        )
+        saved = client.post(
+            "/api/v1/records/checkin",
+            headers={**headers, "If-Match": history.headers["etag"]},
+            json={"answers": answers, "confirmed": True},
+        )
+
+    assert first.status_code == 200
+    assert first.json()["questions"][0]["key"] == "type"
+    assert preview.status_code == 200
+    assert preview.json()["review"]["ready"] is True
+    assert preview.json()["review"]["record"]["content"] == "复验线程生命周期"
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["code"] == "checkin_confirmation_required"
+    assert saved.status_code == 201
+    assert saved.json()["record"]["content"] == "复验线程生命周期"
+    assert "authority" not in saved.json()["record"]
+
+
+def test_revocation_preview_reports_checkpoint_and_phase_impact(monkeypatch):
+    from study_trace import plan_progress
+
+    monkeypatch.setattr(
+        plan_progress,
+        "load_plan",
+        lambda: {"phase_approvals": {"2": "2026-08-01"}},
+    )
+    base = storage.add_record({
+        "type": "study",
+        "record_id": "closeout-preview-1",
+        "authority": "confirmed_closeout_v1",
+        "task_id": "phase2-t0-01",
+        "checkpoint_id": "phase2-t0-01-cp01",
+        "checkpoint_results": {"phase2-t0-01-cp01": "done"},
+        "duration_hours": 0.5,
+        "duration_source": "study_trace_timer",
+        "outcome": "partial",
+        "outcome_summary": "checkpoint done",
+        "content": "checkpoint done",
+        "category": "coding",
+        "blocks": [],
+        "evidence": ["evidence/run.txt"],
+    })
+    client, _settings = _client()
+    with client:
+        client.get("/api/v1/session")
+        response = client.get(
+            f"/api/v1/records/{base['record_id']}/revocation-preview"
+        )
+
+    assert response.status_code == 200
+    assert response.json()["impact"] == {
+        "checkpoint_id": "phase2-t0-01-cp01",
+        "checkpoint_will_reopen": True,
+        "phase_id": 2,
+        "reapproval_required": True,
+    }
 
 
 def test_audit_history_is_persistent_and_uses_physical_log_etag():
@@ -103,7 +228,11 @@ def test_audit_history_is_persistent_and_uses_physical_log_etag():
         corrected = client.post(
             f"/api/v1/records/{base['record_id']}/corrections",
             headers={**headers, "If-Match": before.headers["etag"]},
-            json={"changes": {"outcome_summary": "same"}, "reason": "audit"},
+            json={
+                "changes": {"outcome_summary": "same"},
+                "reason": "audit",
+                "confirmed": True,
+            },
         )
         assert corrected.status_code == 201
         assert corrected.headers["etag"] != before.headers["etag"]
