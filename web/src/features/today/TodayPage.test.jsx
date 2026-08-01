@@ -114,6 +114,26 @@ describe("Today daily loop", () => {
     expect(client.request).toHaveBeenCalledWith("/api/v1/timer/stop", { method: "POST", etag: '"resume"' });
   });
 
+  it("recovers a stopped last session when it matches the current checkpoint", async () => {
+    const client = makeClient({
+      timer: {
+        state: "idle",
+        elapsed_seconds: 0,
+        last_session: {
+          state: "stopped",
+          task_id: "task",
+          checkpoint_id: "task-cp01",
+          elapsed_seconds: 42,
+        },
+      },
+    });
+
+    render(<TodayPage client={client} />);
+
+    expect(await screen.findByText("已结束")).toBeVisible();
+    expect(screen.getByText("00:00:42")).toBeVisible();
+  });
+
   it("starts from the server plan without sending browser authority", async () => {
     const client = makeClient();
     client.request.mockImplementation(async (path, options = {}) => {
@@ -266,7 +286,7 @@ describe("Today daily loop", () => {
     const user = userEvent.setup();
 
     render(<TodayPage client={client} />);
-    expect(await screen.findByRole("textbox", { name: "实际完成" })).toHaveValue("保留的草稿");
+    expect(await screen.findByDisplayValue("保留的草稿")).toHaveAccessibleName("实际完成");
 
     await user.click(screen.getByRole("button", { name: "丢弃草稿" }));
 
@@ -307,5 +327,43 @@ describe("Today daily loop", () => {
 
     expect(await screen.findByRole("heading", { name: "检查点二" })).toBeVisible();
     expect(screen.queryByRole("heading", { name: "检查点一" })).not.toBeInTheDocument();
+  });
+
+  it("routes entry actions through the local API", async () => {
+    const plan = makePlan();
+    plan.cards[0].theory = [{ topic_id: "topic-1", title: "多线程编程" }];
+    const client = makeClient({ planSequence: [plan] });
+    client.request.mockImplementation(async (path) => {
+      if (path === "/api/v1/daily-plan") return { data: plan, etag: '"plan"' };
+      if (path === "/api/v1/timer") return { data: { state: "idle", elapsed_seconds: 0 }, etag: '"timer"' };
+      if (path === "/api/v1/evidence") return missingEvidence;
+      if (path === "/api/v1/evidence/verification") return { data: { status: "missing", errors: [] } };
+      if (path.startsWith("/api/v1/local-actions/")) {
+        return { data: { kind: "local", opened: true, label: "入口" }, etag: null };
+      }
+      throw new Error(path);
+    });
+    const user = userEvent.setup();
+
+    render(<TodayPage client={client} />);
+    await screen.findByRole("heading", { name: "检查点一" });
+
+    await user.click(screen.getByRole("button", { name: "打开理论：多线程编程" }));
+    await user.click(screen.getByRole("button", { name: "打开工作目录" }));
+    await user.click(screen.getByRole("button", { name: "打开 Joplin 笔记" }));
+
+    expect(client.request).toHaveBeenCalledWith(
+      "/api/v1/local-actions/theory/topic-1",
+      { method: "POST" },
+    );
+    expect(client.request).toHaveBeenCalledWith(
+      "/api/v1/local-actions/workspace",
+      { method: "POST" },
+    );
+    expect(client.request).toHaveBeenCalledWith(
+      "/api/v1/local-actions/joplin",
+      { method: "POST" },
+    );
+    expect(await screen.findByRole("status", { name: "本地入口已打开" })).toBeVisible();
   });
 });

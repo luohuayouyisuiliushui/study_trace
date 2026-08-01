@@ -46,19 +46,15 @@ study_trace 是一个**学习日志追踪系统**，帮你：
 
 ### 启动方式
 
-```bash
-# 进入项目目录
-cd C:\.a\study_trace
-
-# 启动 GUI 问卷
-python run.py
-
-# Windows 一键启动（也可以直接双击项目目录中的 daily_checkin.bat）
-daily_checkin.bat
-
-# 或者直接用命令行
-python -m study_trace status
+```powershell
+Set-Location C:\.a\study_trace
+.\windows-setup.cmd
+python -m study_trace
 ```
+
+默认地址为 `http://127.0.0.1:5280`。Web 直接调用 application services，不通过 CLI 子进程；数据仍只保存在本机。
+配置和凭据只允许本地修改，Web 不提供编辑或回显。`windows-stop.cmd` 不会停止或清空学习计时器。
+
 
 ### 第一次使用
 

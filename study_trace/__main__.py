@@ -60,6 +60,16 @@ CLI 快速记录：
 """
 
 
+def _cmd_web(argv: Sequence[str]) -> None:
+    """Start or reuse the loopback-only Web application."""
+    from study_trace import web_launcher
+
+    parser = argparse.ArgumentParser(prog="python -m study_trace web")
+    parser.add_argument("--no-open", action="store_true")
+    parsed = parser.parse_args(list(argv))
+    web_launcher.run_web(open_browser=not parsed.no_open)
+
+
 def _cmd_validate() -> None:
     """检查当前记录的模式错误和常见数据质量问题。"""
     from collections import Counter
@@ -655,16 +665,25 @@ def _run_gui() -> None:
 
 
 def main(argv: Sequence[str] | None = None, *, analyze_default: str = "summary") -> None:
-    """分派顶层命令；空参数时保持 GUI 的历史行为。"""
+    """Dispatch commands; no arguments starts the local Web application."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
-        _run_gui()
+        _cmd_web([])
         return
 
     command = args[0]
     if command in {"--help", "-h", "help"}:
         print(HELP)
         return
+    if command == "web":
+        _cmd_web(args[1:])
+        return
+    if command == "desktop":
+        if len(args) != 1:
+            raise SystemExit("desktop does not accept arguments")
+        _run_gui()
+        return
+
     if command == "validate":
         _cmd_validate()
         return

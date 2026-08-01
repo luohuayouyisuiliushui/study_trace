@@ -23,6 +23,9 @@
 4. 实时数据；
 5. 其他文档和历史记忆。
 
+日常无参数入口是 `http://127.0.0.1:5280` 的本机 Web Dashboard；`desktop` 显式保留 Tkinter。
+Web 直接调用 application services，不通过 CLI 子进程；配置和凭据只允许本地修改，禁止 Web 编辑或回显。
+
 ---
 
 ## 1. 每次会话启动流程

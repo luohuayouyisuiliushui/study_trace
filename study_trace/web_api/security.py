@@ -26,23 +26,27 @@ class SessionCredentials:
 
 class SessionStore:
     def __init__(self):
-        self._sessions: dict[str, SessionCredentials] = {}
+        self._credentials: SessionCredentials | None = None
         self._lock = threading.Lock()
 
     def issue(self) -> SessionCredentials:
-        credentials = SessionCredentials(
-            session_id=secrets.token_urlsafe(32),
-            csrf_token=secrets.token_urlsafe(32),
-        )
         with self._lock:
-            self._sessions[credentials.session_id] = credentials
-        return credentials
+            if self._credentials is None:
+                self._credentials = SessionCredentials(
+                    session_id=secrets.token_urlsafe(32),
+                    csrf_token=secrets.token_urlsafe(32),
+                )
+            return self._credentials
 
     def get(self, session_id: str | None) -> SessionCredentials | None:
         if not session_id:
             return None
         with self._lock:
-            return self._sessions.get(session_id)
+            if self._credentials and hmac.compare_digest(
+                self._credentials.session_id, session_id
+            ):
+                return self._credentials
+            return None
 
 
 def _client_is_loopback(request: Request) -> bool:

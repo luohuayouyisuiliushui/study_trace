@@ -69,6 +69,17 @@ def test_session_cookie_is_http_only_and_same_site_strict():
     assert "path=/" in cookie
 
 
+def test_tabs_reuse_one_random_session_for_the_server_process():
+    from study_trace.web_api.security import SessionStore
+
+    store = SessionStore()
+    first = store.issue()
+    second = store.issue()
+
+    assert second == first
+    assert store.get(first.session_id) == first
+
+
 def test_mutation_requires_session_origin_and_csrf():
     app, settings = _security_app()
 

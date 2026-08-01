@@ -12,6 +12,7 @@ import webbrowser
 
 import uvicorn
 
+from study_trace import web_process
 from study_trace.web_api.app import create_app
 from study_trace.web_api.config import WebSettings
 
@@ -62,9 +63,10 @@ def run_web(*, open_browser: bool = True) -> None:
             args=(settings.origin,),
             daemon=True,
         ).start()
-    uvicorn.run(
-        create_app(settings),
-        host=settings.host,
-        port=settings.port,
-        log_level="info",
-    )
+    with web_process.register_current_server(settings):
+        uvicorn.run(
+            create_app(settings),
+            host=settings.host,
+            port=settings.port,
+            log_level="info",
+        )

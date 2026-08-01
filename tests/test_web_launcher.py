@@ -57,3 +57,54 @@ def test_cli_exposes_explicit_web_and_desktop_commands(monkeypatch):
     cli.main(["desktop"])
 
     assert calls == [False, "desktop"]
+
+
+def test_cli_defaults_to_web_and_keeps_desktop_explicit(monkeypatch):
+    from study_trace import web_launcher
+    from study_trace import __main__ as cli
+
+    calls = []
+    monkeypatch.setattr(
+        web_launcher,
+        "run_web",
+        lambda *, open_browser: calls.append(("web", open_browser)),
+    )
+    monkeypatch.setattr(cli, "_run_gui", lambda: calls.append(("desktop", True)))
+
+    cli.main([])
+
+    assert calls == [("web", True)]
+
+
+def test_launcher_registers_only_a_server_it_starts(monkeypatch):
+    from study_trace import web_launcher
+
+    events = []
+    monkeypatch.setattr(web_launcher, "probe_existing_instance", lambda _origin: False)
+    monkeypatch.setattr(web_launcher, "_port_is_open", lambda _settings: False)
+    monkeypatch.setattr(web_launcher, "create_app", lambda _settings: "app")
+    monkeypatch.setattr(
+        web_launcher.web_process,
+        "register_current_server",
+        lambda _settings: _RecordingContext(events),
+    )
+    monkeypatch.setattr(
+        web_launcher.uvicorn,
+        "run",
+        lambda app, **kwargs: events.append(("run", app, kwargs["port"])),
+    )
+
+    web_launcher.run_web(open_browser=False)
+
+    assert events == ["registered", ("run", "app", 5280), "cleared"]
+
+
+class _RecordingContext:
+    def __init__(self, events):
+        self.events = events
+
+    def __enter__(self):
+        self.events.append("registered")
+
+    def __exit__(self, *_args):
+        self.events.append("cleared")

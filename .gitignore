@@ -8,6 +8,8 @@ build/
 
 # Node
 node_modules/
+web/test-results/
+web/playwright-report/
 
 # IDE
 .vscode/
@@ -25,6 +27,8 @@ data/plan_v7.json
 data/summary.json
 data/*.bak
 data/.write.lock
+data/web-server.json
+data/web-server.log
 .logs/
 logs/
 

@@ -32,21 +32,15 @@ study_trace 是一个 **Python/Tkinter 桌面应用**，帮助你：
 
 ### 启动
 
-```bash
-cd C:\.a\study_trace
-
-# 打开每日问卷 GUI
-python run.py
-
-# Windows 一键打开每日问卷（双击即可）
-daily_checkin.bat
-
-# 或者同效果
+```powershell
+Set-Location C:\.a\study_trace
+.\windows-setup.cmd
 python -m study_trace
-
-# 不想填表时，启动逐题对话式记录
-python -m study_trace checkin
 ```
+
+默认入口启动或复用 `http://127.0.0.1:5280` 的本机 Web 服务；`python -m study_trace desktop` 保留 Tkinter。
+`windows-stop.cmd` 只停止经过身份、PID、端口和命令行校验的 Web 进程，不操作计时器。
+
 
 ### 第一次使用
 

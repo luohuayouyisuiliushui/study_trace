@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from study_trace import ai_checkin, session_timer
+from study_trace.application.local_actions import LocalActionError
 from study_trace.daily_plan import DailyPlanError
 from study_trace.web_api import diagnostics
 from study_trace.web_api.etag import StateConflict
@@ -149,5 +150,16 @@ def register_error_handlers(app: FastAPI) -> None:
                 code="evidence_scope_invalid",
                 message=str(error),
                 status_code=422,
+            ),
+        )
+
+    @app.exception_handler(LocalActionError)
+    async def handle_local_action_error(request: Request, error: LocalActionError):
+        return api_error_response(
+            request,
+            ApiError(
+                code="local_action_unavailable" if error.unavailable else "local_action_denied",
+                message=str(error),
+                status_code=503 if error.unavailable else 422,
             ),
         )

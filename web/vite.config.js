@@ -15,5 +15,6 @@ export default defineConfig({
     environment: "jsdom",
     clearMocks: true,
     globals: true,
+    include: ["src/**/*.{test,spec}.{js,jsx}"],
   },
 });

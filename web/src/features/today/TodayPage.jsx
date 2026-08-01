@@ -25,6 +25,20 @@ function stopAtReached(stopAt, now) {
 }
 
 
+function timerForCard(timer, card) {
+  const last = timer?.last_session;
+  if (
+    timer?.state === "idle"
+    && last?.state === "stopped"
+    && last.task_id === card?.id
+    && last.checkpoint_id === card?.current_checkpoint?.id
+  ) {
+    return last;
+  }
+  return timer;
+}
+
+
 function draftIdFromLocation() {
   return new URLSearchParams(globalThis.location.search).get("draft");
 }
@@ -48,16 +62,22 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
   const [staleDraft, setStaleDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [localActionMessage, setLocalActionMessage] = useState("");
   const [now, setNow] = useState(Date.now());
 
   const reconcileTimer = useCallback(async () => {
     try {
       const response = await client.request("/api/v1/timer");
-      setTimerResource({ ...response, syncedAt: Date.now() });
+      const currentCard = planResource?.data?.cards?.[0];
+      setTimerResource({
+        ...response,
+        data: timerForCard(response.data, currentCard),
+        syncedAt: Date.now(),
+      });
     } catch (requestError) {
       setError(requestError.message || "无法同步计时器");
     }
-  }, [client]);
+  }, [client, planResource]);
 
   const loadCheckpointResources = useCallback(async () => {
     const [evidenceResponse, verificationResponse] = await Promise.all([
@@ -94,7 +114,11 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
         ]);
         if (!active) return;
         setPlanResource(planResponse);
-        setTimerResource({ ...timerResponse, syncedAt: Date.now() });
+        setTimerResource({
+          ...timerResponse,
+          data: timerForCard(timerResponse.data, planResponse.data?.cards?.[0]),
+          syncedAt: Date.now(),
+        });
         if (planResponse.data?.state === "ready" && planResponse.data.cards?.length) {
           await loadCheckpointResources();
           await recoverDraft(draftIdFromLocation());
@@ -150,6 +174,19 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
       await reconcileTimer();
     } catch {
       // runMutation already surfaced the sanitized API error and reconciled conflicts.
+    }
+  };
+
+  const openLocalAction = async (kind, topicId = null) => {
+    const path = kind === "theory"
+      ? `/api/v1/local-actions/theory/${encodeURIComponent(topicId)}`
+      : `/api/v1/local-actions/${kind}`;
+    setLocalActionMessage("");
+    try {
+      const response = await runMutation(() => client.request(path, { method: "POST" }));
+      setLocalActionMessage(`${response.data?.label || "本地入口"} 已打开`);
+    } catch {
+      // runMutation renders the sanitized server error.
     }
   };
 
@@ -286,7 +323,14 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
 
         {card ? (
           <div className="today-columns">
-            <ExecutionCard card={card} />
+            <ExecutionCard
+              card={card}
+              onOpenTheory={(topicId) => openLocalAction("theory", topicId)}
+              onOpenWorkspace={() => openLocalAction("workspace")}
+              onOpenJoplin={() => openLocalAction("joplin")}
+              actionBusy={busy}
+              actionMessage={localActionMessage}
+            />
             <div className="today-tools">
               <EvidenceEditor
                 evidence={evidenceResource?.data}

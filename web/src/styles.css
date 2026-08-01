@@ -361,18 +361,40 @@ a:focus-visible {
   list-style: none;
 }
 
-.theory-list a {
+.theory-action {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 0;
+  border: 0;
   color: var(--blue);
+  background: transparent;
+  font: inherit;
   font-weight: 650;
+  cursor: pointer;
+}
+
+.theory-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
 }
 
 .theory-list span {
   display: block;
   margin-top: 3px;
   font-size: 12px;
+}
+
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.entry-action-status {
+  margin: 10px 0 0;
+  color: var(--green);
+  font-size: 13px;
 }
 
 .today-tools {

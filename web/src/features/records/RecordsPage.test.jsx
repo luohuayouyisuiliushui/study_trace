@@ -132,3 +132,38 @@ it("filters history and parses typed ordinary-record corrections", async () => {
     body: { changes: { blocks: [2, 4] }, reason: "补齐学习块", confirmed: true },
   }));
 });
+
+
+it("keeps ordinary form values after a 409 and retries with the refreshed ETag", async () => {
+  const conflict = Object.assign(new Error("记录已在其他窗口更新"), { status: 409 });
+  let historyRead = 0;
+  let saveAttempt = 0;
+  const client = {
+    request: vi.fn(async (path) => {
+      if (path === "/api/v1/records") {
+        historyRead += 1;
+        return { data: { records: [], audit_events: [] }, etag: `"records-${historyRead}"` };
+      }
+      if (path === "/api/v1/records/log") {
+        saveAttempt += 1;
+        if (saveAttempt === 1) throw conflict;
+        return { data: { record: { record_id: "record-retry" } }, etag: '"records-3"' };
+      }
+      throw new Error(path);
+    }),
+  };
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+  await screen.findByText("暂无匹配记录");
+
+  await user.type(screen.getByRole("textbox", { name: "学习内容" }), "保留后重试");
+  await user.click(screen.getByRole("checkbox", { name: "确认追加普通记录" }));
+  await user.click(screen.getByRole("button", { name: "保存普通记录" }));
+
+  expect(await screen.findByRole("textbox", { name: "学习内容" })).toHaveValue("保留后重试");
+  await user.click(screen.getByRole("button", { name: "保存普通记录" }));
+
+  const writes = client.request.mock.calls.filter(([path]) => path === "/api/v1/records/log");
+  expect(writes[0][1].etag).toBe('"records-1"');
+  expect(writes[1][1].etag).toBe('"records-2"');
+});
