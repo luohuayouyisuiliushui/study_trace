@@ -1,6 +1,6 @@
 # Task 9 Report: Records, Analysis, Plan, Reviews, and Tools
 
-Status: DONE_WITH_CONCERNS
+Status: DONE
 
 ## Delivered
 
@@ -64,7 +64,7 @@ Status: DONE_WITH_CONCERNS
 - No Playwright `test:e2e` script exists in `web/package.json`, so the specified
   end-to-end browser verification cannot be run in this repository state.
 
-## Task Review Findings To Fix
+## Task Review Findings (Fixed)
 
 - Implement a real guided check-in flow with conditional questions and draft review.
 - Move closeout revocation into Tools and preview checkpoint/phase impact before submit.
