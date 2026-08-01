@@ -4,6 +4,8 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import pytest
+
 
 class _IdentityHandler(BaseHTTPRequestHandler):
     payload = {"application": "study_trace", "apiVersion": "v1"}
@@ -97,6 +99,47 @@ def test_launcher_registers_only_a_server_it_starts(monkeypatch):
     web_launcher.run_web(open_browser=False)
 
     assert events == ["registered", ("run", "app", 5280), "cleared"]
+
+
+def test_launcher_reuses_compatible_instance_without_starting_uvicorn(monkeypatch):
+    from study_trace import web_launcher
+
+    events = []
+    monkeypatch.setattr(web_launcher, "probe_existing_instance", lambda _origin: True)
+    monkeypatch.setattr(
+        web_launcher,
+        "_port_is_open",
+        lambda _settings: pytest.fail("port check must not run for a compatible instance"),
+    )
+    monkeypatch.setattr(
+        web_launcher.uvicorn,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("Uvicorn must not start"),
+    )
+    monkeypatch.setattr(
+        web_launcher.webbrowser,
+        "open",
+        lambda origin: events.append(("opened", origin)),
+    )
+
+    web_launcher.run_web(open_browser=True)
+
+    assert events == [("opened", "http://127.0.0.1:5280")]
+
+
+def test_launcher_rejects_unrelated_port_occupant_without_switching_ports(monkeypatch):
+    from study_trace import web_launcher
+
+    monkeypatch.setattr(web_launcher, "probe_existing_instance", lambda _origin: False)
+    monkeypatch.setattr(web_launcher, "_port_is_open", lambda _settings: True)
+    monkeypatch.setattr(
+        web_launcher.uvicorn,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("Uvicorn must not start"),
+    )
+
+    with pytest.raises(web_launcher.WebPortError, match="端口 5280 已被其他程序占用"):
+        web_launcher.run_web(open_browser=False)
 
 
 class _RecordingContext:

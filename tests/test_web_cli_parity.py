@@ -80,6 +80,7 @@ def test_ordinary_rest_record_is_saved_without_phase_two_authority():
     assert saved.json()["record"]["rest_reason"] == "recovery"
     assert "authority" not in saved.json()["record"]
     assert storage.load_all()[0]["type"] == "rest"
+    assert storage.MARKER_FILE.is_file()
 
 
 def test_ordinary_records_and_corrections_require_backend_confirmation():

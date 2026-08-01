@@ -44,6 +44,8 @@ ORDINARY_FIELDS = frozenset({
     "rest_reason",
 })
 
+_ASSISTANT_HOURS_UNSET = object()
+
 
 def list_records() -> list[dict]:
     return effective_records(storage.load_all())
@@ -105,6 +107,10 @@ def create_ordinary_record(
         record_date=record_date,
         expected_version=expected_version,
     )
+    try:
+        storage.write_marker()
+    except Exception:
+        pass
     return saved if isinstance(saved, dict) else record
 
 
@@ -113,13 +119,19 @@ def create_checkin(
     *,
     confirmed: bool,
     expected_version: str | None = None,
+    assistant_hours: float | None | object = _ASSISTANT_HOURS_UNSET,
 ) -> dict:
     """Persist one reviewed guided-checkin draft under the records ETag."""
     if confirmed is not True:
         raise dialogue.ConfirmationRequired()
+    resolved_hours = (
+        _today_assistant_hours()
+        if assistant_hours is _ASSISTANT_HOURS_UNSET
+        else assistant_hours
+    )
     checkin = dialogue.DialogueCheckin(
         answers=answers,
-        assistant_hours=_today_assistant_hours(),
+        assistant_hours=resolved_hours,
     )
     record = checkin.build_draft()
     saved = storage.add_record(
@@ -202,8 +214,12 @@ def revocation_preview(record_id: str) -> dict:
     }
 
 
+def export_csv_text() -> str:
+    return analyze.export_csv(list_records())
+
+
 def export_csv() -> tuple[str, Path]:
-    text = analyze.export_csv(list_records())
+    text = export_csv_text()
     destination = storage.get_data_dir() / "exports"
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"study_records_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
@@ -211,13 +227,17 @@ def export_csv() -> tuple[str, Path]:
     return text, path
 
 
-def due_reviews() -> list[dict]:
+def due_reviews(
+    *,
+    catalog_path: Path | str | None = None,
+    today: dt.date | None = None,
+) -> list[dict]:
     from study_trace.daily_plan import load_catalog
 
     return review.due_reviews(
         list_records(),
-        dt.date.today(),
-        load_catalog()["review_policy"],
+        today or dt.date.today(),
+        load_catalog(catalog_path)["review_policy"],
     )
 
 
@@ -225,6 +245,7 @@ def save_review(
     values: dict[str, Any],
     *,
     expected_version: str | None = None,
+    catalog_path: Path | str | None = None,
 ) -> dict:
     from study_trace.daily_plan import load_catalog
     records = list_records()
@@ -245,7 +266,7 @@ def save_review(
         values["evidence"],
         confirmed=values.get("confirmed") is True,
         existing_records=records,
-        policy=load_catalog()["review_policy"],
+        policy=load_catalog(catalog_path)["review_policy"],
         reviewed_on=values.get("record_date"),
     )
     saved = storage.add_record(
@@ -263,6 +284,7 @@ __all__ = [
     "create_ordinary_record",
     "due_reviews",
     "export_csv",
+    "export_csv_text",
     "history",
     "list_records",
     "preview_checkin",
