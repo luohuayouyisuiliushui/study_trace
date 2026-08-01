@@ -40,7 +40,14 @@ def start_timer(
 ) -> JSONResponse:
     current_plan = daily_service.get_daily_plan(stop_at=body.stop_at)
     require_if_match(if_match, value_etag(current_plan))
-    return _timer_response(timer_service.start_current_timer(stop_at=body.stop_at))
+    cards = current_plan.get("cards") or []
+    expected_action = cards[0].get("action_id") if cards else None
+    return _timer_response(
+        timer_service.start_current_timer(
+            stop_at=body.stop_at,
+            expected_action=expected_action,
+        )
+    )
 
 
 def _transition(

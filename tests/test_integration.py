@@ -1,7 +1,7 @@
 """集成测试：端到端全流程 + 边界值测试（pytest 版）
 
 覆盖 check_integration_raw.py 的全部场景，使用 pytest fixture 隔离数据。
-外部联动（study-assistant、STATUS.md）通过 mock 隔离。
+外部联动（study-assistant）通过 mock 隔离。
 """
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from study_trace import storage
-from study_trace.analyze import (get_status, get_report, summarize_records,
+from study_trace.analyze import (get_overview, get_report, summarize_records,
                                  get_detailed_analysis, set_summary_file)
 from study_trace.profile import calculate_completeness
 
@@ -38,9 +38,9 @@ def temp_env(tmp_path: Path):
 
 @pytest.fixture(autouse=True)
 def mock_external():
-    """Mock 所有外部联动（study-assistant、STATUS.md），避免测试超时
+    """Mock study-assistant 外部联动，避免测试超时
 
-    这些集成在 analyze.get_report() 和 get_status() 中被调用，
+    这些集成在 analyze.get_report() 和 get_overview() 中被调用，
     真实环境可能因路径解析或文件 I/O 导致测试不稳定。
     """
     patches = [
@@ -55,11 +55,7 @@ def mock_external():
               return_value={"correct": 0, "total": 0, "rate": 0, "by_plan": {}}),
         patch("study_trace.syllabus.get_time_log_stats",
               return_value={"total_hours": 0, "per_plan": {}}),
-        patch("study_trace.status_md.compare_plan_vs_actual",
-              return_value={"plan": "", "actual": ""}),
-        patch("study_trace.status_md.get_today_entry", return_value=None),
         patch("study_trace.plan_progress.get_plan_progress", return_value=None),
-        patch("study_trace.status_md.get_status_path", return_value=None),
     ]
     for p in patches:
         p.start()
@@ -78,8 +74,8 @@ class TestEmptySystem:
         assert r == []
 
     def test_empty_status(self, temp_env, mock_external):
-        status = get_status([])
-        assert status["total_records"] == 0
+        overview = get_overview([])
+        assert overview["total_records"] == 0
 
     def test_empty_report(self, temp_env, mock_external):
         report = get_report([])
@@ -107,7 +103,6 @@ class TestRecordTypes:
             "type": "study", "duration_hours": 2.5, "blocks": [1, 2],
             "content": "epoll 学习", "category": "理论 | 编码",
             "stuck_point": "ET/LT 模式区别", "next_start": "继续epoll",
-            "status": "一般",
             "mastery": 3, "material_type": ["教材/文档", "编码练习"],
             "action_type": ["阅读", "跟敲代码"],
             "sleep_hours": 7.0, "exercise_correct": 6, "exercise_total": 8,
@@ -132,7 +127,7 @@ class TestRecordTypes:
     def test_add_minimal_study(self, temp_env, mock_external):
         storage.add_record({
             "type": "study", "duration_hours": None, "blocks": [],
-            "content": "", "category": "", "stuck_point": "", "status": "",
+            "content": "", "category": "", "stuck_point": "",
         })
         records = storage.load_all()
         assert len(records) == 1
@@ -148,7 +143,7 @@ class TestReportSections:
         storage.add_record({
             "type": "study", "duration_hours": 2.5, "blocks": [1, 2],
             "content": "epoll 学习", "category": "理论 | 编码",
-            "stuck_point": "ET/LT 模式区别", "status": "一般",
+            "stuck_point": "ET/LT 模式区别",
             "mastery": 3, "material_type": ["教材/文档"],
             "action_type": ["阅读"],
             "sleep_hours": 7.0, "exercise_correct": 6, "exercise_total": 8,
@@ -163,7 +158,7 @@ class TestReportSections:
         storage.add_record({
             "type": "study", "duration_hours": 1.0, "blocks": [1],
             "content": "调试", "category": "编码",
-            "stuck_point": "ET/LT 模式区别", "status": "一般",
+            "stuck_point": "ET/LT 模式区别",
         })
         records = storage.load_all()
         report = get_report(records)
@@ -179,7 +174,6 @@ class TestSummarizeExtended:
         storage.add_record({
             "type": "study", "duration_hours": 2.5, "blocks": [1, 2],
             "content": "epoll", "category": "理论 | 编码",
-            "status": "一般",
             "mastery": 3, "material_type": ["教材/文档", "编码练习"],
             "action_type": ["阅读", "跟敲代码"],
             "sleep_hours": 7.0,
@@ -195,7 +189,7 @@ class TestSummarizeExtended:
         storage.add_record({
             "type": "study", "duration_hours": 1.0, "blocks": [1],
             "content": "练习", "category": "刷题",
-            "exercise_correct": 6, "exercise_total": 8, "status": "一般",
+            "exercise_correct": 6, "exercise_total": 8,
         })
         records = storage.load_all()
         da = get_detailed_analysis(records)
@@ -210,7 +204,7 @@ class TestDetailedAnalysis:
     def test_daily_trend(self, temp_env, mock_external):
         storage.add_record({
             "type": "study", "duration_hours": 2.0, "blocks": [1],
-            "content": "学习", "status": "一般",
+            "content": "学习",
         })
         records = storage.load_all()
         da = get_detailed_analysis(records)
@@ -219,7 +213,7 @@ class TestDetailedAnalysis:
     def test_learning_style(self, temp_env, mock_external):
         storage.add_record({
             "type": "study", "duration_hours": 2.0, "blocks": [1, 2, 3],
-            "content": "集中学习", "status": "流畅",
+            "content": "集中学习",
         })
         records = storage.load_all()
         da = get_detailed_analysis(records)
@@ -250,10 +244,10 @@ class TestEdgeCases:
 
     def test_mixed_records_count(self, temp_env, mock_external):
         storage.add_record({"type": "study", "duration_hours": 2.0,
-                            "blocks": [1], "content": "a", "status": "流畅"})
+                            "blocks": [1], "content": "a"})
         storage.add_record({"type": "rest", "rest_reason": "休息"})
         storage.add_record({"type": "study", "duration_hours": 1.0,
-                            "blocks": [2], "content": "b", "status": "一般"})
+                            "blocks": [2], "content": "b"})
         records = storage.load_all()
         assert len(records) == 3
         assert sum(1 for r in records if r["type"] == "study") == 2
@@ -270,7 +264,6 @@ class TestPersistence:
             "type": "study", "duration_hours": 2.5, "blocks": [1, 2],
             "content": "epoll", "category": "编码",
             "mastery": 3, "sleep_hours": 7.0,
-            "status": "一般",
         })
         storage.add_record({"type": "rest", "rest_reason": "休息"})
         saved = storage.load_all()

@@ -1,473 +1,268 @@
-# 📖 study_trace 使用说明书
+# study_trace 使用说明
 
-> v0.3.0 · 嵌入式 Linux 网络层开发学习追踪系统  
-> 配套学习计划：`C:\.a\学习计划v7\`  
-> 数据存储：`data/`
+## 1. 每天从哪里开始
 
----
-
-## 目录
-
-1. [这是什么](#1-这是什么)
-2. [快速开始](#2-快速开始)
-3. [日常使用流程](#3-日常使用流程)
-4. [每日问卷填写](#4-每日问卷填写)
-5. [命令速查](#5-命令速查)
-6. [三条铁律](#6-三条铁律)
-7. [与学习计划 v7 联动](#7-与学习计划-v7-联动)
-8. [数据说明](#8-数据说明)
-9. [常见问题](#9-常见问题)
-
----
-
-## 1. 这是什么
-
-study_trace 是一个**学习日志追踪系统**，帮你：
-
-- ✅ 每天记录学了什么、学了多久、状态如何
-- ✅ 自动统计周/月度数据，发现学习模式
-- ✅ 追踪卡点和薄弱环节
-- ✅ 与学习计划 v7 联动，查看并在明确操作后更新阶段进度
-- ✅ 生成周报，保留学习证据
-
-整套系统帮你回答三个问题：
-1. **我学了什么？** → 每日记录
-2. **我学得怎么样？** → 分析报告
-3. **下一步学什么？** → 与计划联动
-
----
-
-## 2. 快速开始
-
-### 环境要求
-
-- Python 3.10+
-- 无需安装额外依赖（只使用标准库）
-
-### 启动方式
+唯一日常入口是 Dashboard：
 
 ```powershell
 Set-Location C:\.a\study_trace
-.\windows-setup.cmd
 python -m study_trace
 ```
 
-默认地址为 `http://127.0.0.1:5280`。Web 直接调用 application services，不通过 CLI 子进程；数据仍只保存在本机。
-配置和凭据只允许本地修改，Web 不提供编辑或回显。`windows-stop.cmd` 不会停止或清空学习计时器。
+该命令启动或复用 `http://127.0.0.1:5280` 的本机 Web Dashboard。首次使用先运行 `windows-setup.cmd` 安装依赖并生成 `web/dist`；也可以双击 `daily_checkin.bat` 或 `windows-start.cmd`。缺少生产构建时只显示明确的构建指令，不会自动启动 Vite。
 
+它不会临时生成一套新计划，而是读取阶段二任务图和已有闭环记录，显示系统选择的唯一当前动作。Web 直接调用 Python application services，不通过 CLI 子进程；所有记录、计时器和草稿仍保存在本机。
 
-### 第一次使用
+保留的桌面版入口为 `python -m study_trace desktop` 或 `desktop.bat`。`windows-stop.cmd` 只停止经过完整身份校验的 Web 服务，不操作计时器；关闭浏览器也不会停止服务或计时。
 
-```bash
-# 1. 查看当前状态
-python -m study_trace status
+顶部只有三个计划输入：
 
-# 2. 查看学习计划进度
-python -m study_trace plan
+| 输入 | 含义 |
+|---|---|
+| 精力 | `low / normal / high`，只改变当天建议，不改变任务顺序 |
+| 最晚收尾 | 可选 `HH:MM`，是停止扩展并收尾的边界，不是预计用时 |
+| 轨道 | `required` 必修；`enhancement` 增强 |
 
-# 3. 生成周报
-python -m study_trace report
-```
+学习量变化时不需要重排计划。少学就把当前动作保存为未闭环并跨天；多学就闭环后点“刷新”，领取下一个动作。
 
----
+权威合同固定如下：`phase2_catalog.json` 是 canonical schema v5，生成供运行时读取的 `phase2_tasks.json` runtime schema v4；study-assistant 只提供版本化理论事实。试点仅限 `phase2-t0-01` 的 `task-capability-v1`，使用 `confirmed_closeout_v2` 与 `task-evidence-v2`；`phase2-t0-02` 及后续仍使用 `checkpoint-closure-v1`。阶段退出保持 `required-tasks-v1`。系统没有每周检查点数量配额；v2 通过后理论与实践分别按 **1 / 3 / 7 / 14 / 30** 天自适应复习。最终保存与阶段推进始终需要人工确认。
 
-## 3. 日常使用流程
+## 2. 开始实践
 
-### 每天晚上（推荐 22:00~23:00）
+左侧执行卡包含：
 
-```
-① 启动问卷：python run.py，或启动对话：python -m study_trace checkin
-② 填写/回答今日学习内容
-③ 查看分析反馈（AI 会自动回复）
-④ 确认明天的 Must
-```
+- 当前任务、统一 `action_id` 与稳定指导来源 ID；
+- 只需执行的一个动作；
+- 定向理论主题与小节；
+- Ubuntu 路径和 Windows 共享路径；
+- 产物、观察点与闭环条件；
+- T0 是否为快速复验。
 
-### 对话式录入
+“打开理论”进入 study-assistant；“打开工作目录”进入 `C:\VMs\Shared\work` 下的对应目录；“打开 Joplin 笔记”通过 Data API 获取或创建任务笔记。
 
-不想每天填写整张表时，运行：
+三个入口都由后端从当前执行卡派生。浏览器不能传入任意 URL、文件路径或 Joplin note ID，也不能修改本地 catalog、任务目录、API key、Joplin token、端口和其他配置，更不能回显凭据。
 
-```bash
-python -m study_trace checkin
-```
+个人理解、预测和纠正写 Joplin。代码耦合的 README、设计文档留在 Git 仓库。原始命令输出、测试结果和抓包摘要写入 `evidence/`。
 
-它默认询问学习/休息、记录日期、实际内容、实际时长、卡点和可验证结果；记录日期是今天且有 `study-assistant` 今日计时时，才会询问两套时间是否重叠。加上 `--details` 可继续逐项记录状态、类别、睡眠等可选字段。未回答的可选项会保持未记录，程序不会按计划、历史记录或自动计时补猜；必填项留空不会被当成“未记录”。
+### 忘记、解释不出或无法独立完成时
 
-最后会展示一份草稿。只有输入 `确认保存` 才写入 `data/study_log.json`；任意其他输入都会取消保存。对话式保存不会同步外部 `STATUS.md`。GUI 问卷和 `log` 命令仍可继续使用。
+这套流程适用于任何当前动作，不只适用于线程生命周期。以下情况都视为本次对应维度尚未通过：
 
-对接聊天 agent 时，可以让它读取问题结构并按顺序提问：
+- 不记得关键概念，无法闭卷解释；
+- 回答含糊、解释错误，或纠正后仍不能复述；
+- 看得懂旧成果，但不能独立完成实践；
+- 构建、运行、测试或 verifier 失败；
+- 证据与实际产物、Git commit 或观察结论不一致。
 
-```bash
-python -m study_trace checkin --questions --type study --record-date 2026-07-21 --assistant-hours 1.5
-```
+处理顺序固定如下：
 
-### 每周日/周一
+1. 保留真实状态为“理论未通过”或“实践未验证”，不要确认任务完成，也不要用另一维度的结果代替本维度通过。
+2. 记录首次尝试中不会、答错或失败的具体点；不要只写笼统的“不熟练”。
+3. 打开当前执行卡指定的理论、文档或支持性实验，针对失败点学习和纠正。看过材料只代表已学习，不代表已经通过。
+4. 在“理论备注”或任务 Joplin 笔记中保留“原回答/失败现象 -> 正确结论 -> 纠正依据”。实践原始输出继续写入声明的 `evidence/` 文件。
+5. 学习后重新执行原验收：理论必须再次闭卷口述；实践必须按当前任务允许的资源重新独立完成。只有重新验收通过，状态才可改为通过。
+6. 如果当天仍未通过，先结束计时，再生成收尾草稿；通过项保持未勾选，写明实际完成、失败点、纠正情况和下一动作。明确确认后保存为诚实的 `partial`，当前动作不会前进，下次继续同一动作。
 
-```
-① 查看周报：python -m study_trace report
-② 看周报文件：logs/学习周报_*.md
-③ 做周复盘
-```
+一次失败是需要保留的诊断事实，不会自动变成复习通过、任务完成或阶段进度。之后真正通过时，也应在备注中保留此前的薄弱点及其纠正结果。
 
-### 每月初
+## 3. 计时器
 
-```
-① 查看月度数据：python -m study_trace monthly
-② 回顾趋势：python -m study_trace trends
-③ 规划下月重点
-```
+Dashboard 右侧按钮：
 
----
+- **启动**：为当前 `action_id` 创建会话；旧模型同时记录 checkpoint；
+- **暂停**：停止累计，保留本次会话；
+- **继续**：从暂停处恢复累计；
+- **结束**：冻结本次总时间，之后才能确认收尾。
 
-## 4. 每日问卷填写
+关闭 Dashboard 不会丢失计时状态。重新打开后可继续操作。
 
-启动 `python run.py` 后会弹出 GUI 问卷，填写以下字段：
-
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| **日期** | 默认今天 | 2026-07-17 |
-| **学习类型** | study / rest | study |
-| **时长(小时)** | 学了多久。如果 study-assistant 已有计时，问卷会自动预填并标记来源，提交时会弹出确认提醒 | 1.0 |
-| **时段(块)** | 勾选用了几块时间 | [6] |
-| **v7 任务引用** | 可选，用于把实际记录对应到计划任务 | phase1-week1 |
-| **预估用时(分钟)** | 可选，填写计划对该任务的预计时长 | 90 |
-| **Must 结果** | 可选，显式填写 done/partial/deferred/blocked | done |
-| **偏差原因** | 可选，解释实际与预估不一致的原因 | 调试耗时超出预期 |
-| **内容** | 今天学了什么 | 单进程TCP echo |
-| **类别** | 理论/编码/刷题/复习/项目/面试准备 | 编码 |
-| **卡点** | 卡住的问题（无则填"无"） | 无 |
-| **明天起点** | 明天从哪里开始 | 多进程echo |
-| **状态** | 流畅/一般/吃力/不想学 | 流畅 |
-| **掌握度** | 1~5 自评 | 4 |
-| **材料类型** | 教材/文档/视频/项目实战 | 项目实战 |
-| **学习动作** | 跟敲/调试/复习/笔记 | 复习回顾 |
-| **前晚睡眠** | 前晚睡了几个小时。不足 7h 提交时会弹窗提醒 | 8.0 |
-| **备注** | 任何想记录的 | — |
-
-### 时段块（blocks）说明
-
-```
-块1: 07:15~08:45    块2: 09:00~10:30
-块3: 10:45~12:15    块4: 14:10~15:40
-块5: 19:00~20:30    块6: 20:40~22:10
-块7: 22:20~23:50
-```
-
-如果作息时间不同，可以编辑 `study_trace/storage.py` 中的 `BLOCK_NAMES` 字典自定义时间。
-最大块编号 `MAX_BLOCK=12`，允许分配块 1~12。
-
-### 时间重叠提醒
-
-如果 study-assistant 已有今日学习时长，GUI 会预填时长字段（可修改）。
-提交时如果时长来自预填且 study-assistant 有时间记录，会弹窗提醒确认两套时间不重叠。
-
-### 块-时一致性校验
-
-如果勾选的 blocks 数与填写时长偏差超过 1 小时（例如勾了 3 块约 4.5h 却填了 2h），提交时会弹窗提醒确认。
-
-### 预计时间校准
-
-`estimate_minutes` 是任务预估，实际时间继续使用已有的 `duration_hours`（分析时换算为分钟，不重复存储 `actual_minutes`）。运行 `summary`、`weekly` 或 `trends` 时，可在 `estimate_calibration` 中查看：
-
-- `estimated_records`：有正数预估的学习记录数；
-- `actual_estimate_ratio`：实际分钟总和 / 预估分钟总和，`1.0` 约等于估时准确，>1 表示低估；
-- `median_variance_ratio`：逐条 `(实际-预计)/预计` 的中位数。
-
-没有实际时长的记录会计入 `estimated_records`，但不会计入比例样本。
-
-### 任务模式与支持层级
-
-学习记录可选填写：
-
-- `task_mode`：`稳固` 或 `挑战`；
-- `support_level`：`独立`、`查文档` 或 `与 AI 协作`。
-
-GUI 的学习记录表单和 `checkin --questions` 都会提供这些选项。直接命令行记录可使用：
+命令行等价操作：
 
 ```powershell
-python -m study_trace log --content "堆越界调试" --hours 1.5 --task-mode 挑战 --support-level 独立
+python -m study_trace timer start --json
+python -m study_trace timer pause --json
+python -m study_trace timer resume --json
+python -m study_trace timer stop --json
+python -m study_trace timer status --json
 ```
 
-`summary`、`weekly`、`monthly` 和 `trends` 会在有明确记录时输出 `task_mode_distribution` 与 `support_level_distribution`；历史记录缺失时保持未记录，不会自动补值。
+显式指定任务时：
 
-### 睡眠不足与周日约束
+```powershell
+python -m study_trace timer start `
+  --task phase2-t0-01 `
+  --checkpoint phase2-t0-01-cp01 `
+  --stop-at 22:10 `
+  --json
+```
 
-提交学习记录时系统会自动检查：
+`study_trace` 计时器是总专注时间的权威来源。study-assistant 的计时是理论主题明细，两者可能重叠，任何分析都不自动相加。
 
-- **睡眠不足**：如果 `sleep_hours < 7`，弹出警告并建议自行降为保链日（1 块）
-- **周日学习**：周日提交 type=study 时提醒铁律要求全天休息
+## 4. 半自动 AI 收尾
 
-两者均为提醒，不强制阻止提交，尊重你的自主判断。
+先结束计时，再点击“生成收尾草稿”。系统会：
 
-### STATUS.md 日志（进阶用法）
+1. 读取当前任务和统一动作；
+2. 读取匹配的已结束计时会话；
+3. 检查任务输出白名单；
+4. 只对文本证据读取最多 4000 字符片段；
+5. 调用共享 AI 配置，或在失败时退回本地固定问题；
+6. 展示仍需你确认的问题。
 
-项目不会在仓库内创建 `STATUS.md`；GUI 会尝试同步外部 `STATUS.md`，其中可维护每日的：
+T0-01 能力试点需要填写或核对：
 
-- **Must**：今天必须完成的一件事
-- **Should**：应该做的事
-- **Could**：有余力做的事
-- **Done**：实际完成了什么
-- **Green**：什么跑通了/学会了
-- **Blocked**：被什么卡住了
-- **Next**：下一步最小动作
+- 实际完成内容；
+- 阻塞事实；
+- 下一动作；
+- 完成方式 `独立 / 查文档 / 与 AI 协作`；
+- 理论题或闭卷口述是否已纠正并通过；
+- 预测、观察、结论，以及是否使用生成式帮助。
 
-你可以在问卷中直接填写这些字段。外部文件路径优先使用 `STATUS_MD_PATH`，未设置时使用 `C:/.a/学习计划v7/STATUS.md`；文件不可用不会影响主记录保存。
+任务结果、证据等级、timer、Git 绑定和 evidence 路径由后端重算，Web/AI 不能提交这些受保护字段。`generative_help_used` 由用户如实确认；系统不能技术证明用户是否曾在其他设备查看答案。T0-02 及后续旧模型仍显示 `done / partial / deferred / blocked`、下一检查点和 Green 证据字段。
 
-写入采用**合并模式**：读取已有内容后只更新指定字段，保留手动编辑的部分，不会覆盖。
+点“确认并保存”后还会弹出最终确认框。取消不会写主记录。
 
----
+### done 的硬条件
 
-## 5. 命令速查
+T0-01 的 `done` 只有同时满足以下条件才成立：
 
-所有命令在 `C:\.a\study_trace` 目录下执行。
+1. 当前 `action_id` 对应计时已经结束；
+2. 理论检查明确通过；
+3. `task-evidence-v2` 的 verifier、Git blob、必需产物和任务证据全部通过；
+4. 支持程度和生成式帮助事实允许授予 independent 证据等级；
+5. 用户明确确认保存。
 
-### 核心命令
+T0-02 及后续旧模型继续使用 `green-evidence-v1`：如果任务还有其他检查点，本条记录保存为任务级 `partial`，当前检查点闭环后前进到紧邻检查点；最后一个检查点完成后任务级结果才是 `done`。
 
-| 命令 | 作用 | 用法 |
-|------|------|------|
-| `status` | 当前状态快照 | `python -m study_trace status` |
-| `weekly` | 本周 vs 上周对比 | `python -m study_trace weekly` |
-| `monthly` | 本月 vs 上月对比 | `python -m study_trace monthly` |
-| `trends` | 过去4周趋势 | `python -m study_trace trends` |
-| `summary` | 全量摘要 | `python -m study_trace summary` |
-| `report` | 生成周报 Markdown（统计过去 7 天，文件名带时间戳） | `python -m study_trace report` |
-| `syllabus` | study-assistant 知识点树 | `python -m study_trace syllabus` |
-| `plan` | 学习计划 v7 进度 | `python -m study_trace plan` |
-| `plan-export` | 导出计划为 Markdown 概览 | `python -m study_trace plan-export` |
-| `export` | 导出 CSV | `python -m study_trace export --format csv` |
-| `log` | CLI 快捷记录（不开 GUI） | `python -m study_trace log --content "..." --hours 2` |
+## 5. CLI 收尾
 
-### 带参数的命令
+生成草稿：
 
-```bash
-# 生成周报（统计过去 7 天数据）
+```powershell
+python -m study_trace closeout prepare
+```
+
+不调用模型：
+
+```powershell
+python -m study_trace closeout prepare --no-ai
+```
+
+命令会返回 `draft_path` 和问题。核对后保存：
+
+```powershell
+python -m study_trace closeout save `
+  --draft C:\path\to\draft.json `
+  --confirm `
+  --outcome done `
+  --summary "严格警告构建并运行通过" `
+  --blocker "无" `
+  --support-level 独立 `
+  --theory-gate-passed `
+  --evidence C:\VMs\Shared\work\linux-net-labs\pthread-basics\evidence\run.txt
+```
+
+缺少 `--confirm`、计时未结束、理论未通过或 Green 不成立时会拒绝保存。
+
+AI 可以检查白名单学习产物并生成草稿，但不能授予 `done`、理论通过、`confirmed_closeout_v1` 或 `confirmed_closeout_v2` 权威，也不能注入受保护证据字段。
+
+只读核验与复验队列：
+
+```powershell
+python -m study_trace verify --format json
+python -m study_trace review list --json
+```
+
+## 6. Joplin
+
+在 Joplin 中启用 Web Clipper 服务，取得 Data API token，然后配置：
+
+```powershell
+$env:JOPLIN_TOKEN='你的 token'
+```
+
+也可把 `JOPLIN_TOKEN` 加入 `C:\.a\study-assistant\server\.env`。代码不接触 Joplin 数据库文件。
+
+任务笔记标题格式为 `[task-id] 任务标题`。首次打开可创建模板。收尾只在记录确认后追加一段，不会覆盖已有正文。Joplin 未运行或 token 缺失时，实践、计时和主记录仍可继续。
+
+## 7. 任务图与求职边界
+
+阶段二任务图：`C:\.a\学习计划v7\phase2_tasks.json`
+
+必修轨道：
+
+- T0 快速复验；
+- T1 数据竞争、mutex、TSan、死锁定位；
+- T2 有界队列；
+- T3 一连接一线程服务端；
+- N1 阻塞/非阻塞、select/poll/epoll、TCP 状态与抓包；
+- N2 分帧、Buffer、异常断连、阶段验收。
+
+增强轨道：
+
+- C 线程池；
+- load generator；
+- 正式基准报告。
+
+增强项不阻塞阶段三。必修轨道完成后仍要跑阶段回归和口述验收，再人工确认阶段推进。阶段 6 只有在“阶段 2 必修任务全部完成、人工确认阶段 2 通过、单独明确激活阶段 6”三项同时成立后才开启；不为提前搜集低价值信息打断阶段二。
+
+## 8. 分析命令
+
+```powershell
+python -m study_trace overview
+python -m study_trace weekly
+python -m study_trace monthly
+python -m study_trace trends
+python -m study_trace summary
 python -m study_trace report
-
-# CLI 快捷记录（不开 GUI）
-python -m study_trace log --content "多进程 TCP echo" --hours 2 --status 流畅
-python -m study_trace log -c "epoll 笔记" -t 1.5 -s 一般 --category "理论 | 编码"
-
-# 导出计划为 Markdown 概览
-python -m study_trace plan-export
-python -m study_trace plan-export -o docs/plan.md
-
-# GUI 问卷
-python run.py
-```
-
-### 输出说明
-
-- `status`/`weekly`/`monthly`/`trends`：输出 JSON（可在终端查看，也可被 AI 读取）
-- `status` 中 `total_records` 表示原始记录条目数，`unique_study_days` 表示去重后的学习天数；同一天多条记录不会被悄悄合并
-- `report`：输出 Markdown（统计过去 7 天，同时保存到 `logs/` 目录）
-- `report` 可根据学习内容推断缺失的类别、材料类型和学习动作；推断只显示在报告中并标注“推断”，不会回写或修改学习记录
-- `syllabus`/`plan`：输出格式化文本
-- `plan-export`：输出 Markdown 概览（支持 `-o 文件路径` 写入文件）
-- `export`：不带 `-o` 时输出 CSV 到终端，带 `-o` 时写入 UTF-8 CSV 文件
-
-### CLI 快捷记录
-
-不想开 GUI 时，可以直接用命令行记录：
-
-```bash
-# 最简用法
-python -m study_trace log --content "学习内容" --hours 2
-
-# 完整参数
-python -m study_trace log -c "TCP echo 调试" -t 2.5 -s 流畅 --category "编码 | 项目" --stuck "无"
-```
-
-参数说明：
-
-| 参数 | 缩写 | 说明 |
-|------|------|------|
-| `--content` | `-c` | 学习内容 |
-| `--hours` | `-t` | 学习时长（小时） |
-| `--blocks` | `-b` | 学习块编号（如 1 2 3） |
-| `--status` | `-s` | 学习状态（流畅/一般/吃力/不想学，默认一般） |
-| `--mastery` | — | 自评掌握度 1-5 |
-| `--sleep` | — | 前晚睡眠时长（小时） |
-| `--category` | — | 类别（如 "编码 | 项目"） |
-| `--material` | — | 学习材料类型（逗号分隔） |
-| `--action` | — | 学习动作（逗号分隔，如 "阅读,调试/排查"） |
-| `--stuck` | — | 卡点描述（默认 "无"） |
-| `--v7-task-ref` | — | 学习计划 v7 任务引用（不替代 `plan_id`） |
-| `--estimate` / `--estimate-minutes` | — | 预估用时（分钟） |
-| `--must-status` | — | Must 结果：done/partial/deferred/blocked |
-| `--variance-reason` | — | 实际与预估偏差原因 |
-| `--status-done` | — | 今日完成内容 |
-| `--status-green` | — | 可运行证据 |
-| `--status-blocked` | — | 今日阻塞 |
-| `--status-next` | — | 下一步起点 |
-| `--status-must` | — | 明日必须 |
-| `--status-should` | — | 明日应该 |
-| `--status-could` | — | 明日可选 |
-| `--notes` | — | 备注 |
-
----
-
-## 6. 三条铁律
-
-> 这套系统的三条底线规则，任何时候不能违反：
-
-1. **🛌 睡眠 ≥ 7 小时**
-   - 前一晚睡不够7h → 第二天自动降为"保链日"（1块）
-   - 不靠熬夜补进度
-
-2. **🎯 周日全天休息**
-   - 周日不安排技术学习
-   - 可安排不超过 2 小时的娱乐
-   - 中断后的恢复通过"微重启"（20~30分钟）而非"加倍补"
-
-3. **⏱️ 卡住 30 分钟就跳过**
-   - 一个知识点/问题卡了 30 分钟还没头绪 → 跳过，记下来
-   - 不"死磕"，明天换角度再来
-
----
-
-## 7. 与学习计划 v7 联动
-
-学习计划 v7（`C:\.a\学习计划v7\`）的结构化进度由 `data/plan_v7.json` 保存，`plan` 命令负责读取和展示；学习记录不会自动推进 checklist 或阶段。
-
-### 当前状态
-
-```bash
 python -m study_trace plan
+python -m study_trace plan-check
+python -m study_trace export --format csv -o data\records.csv
 ```
 
-输出示例：
-```
-━━━ 📋 学习计划 v7 ━━━
-阶段 1：Linux/C 工程与调试
-进度：0%  |  状态：🔄 in_progress
-总体：1/8 阶段完成（12%）
-第 1 周 · 本周目标：8~12 块
-Checklist：0/6
-```
+`duration_hours` 只来自确认后的 study_trace 计时会话。旧手工记录可能缺少时长，分析时不会按 0 补齐。
 
-### 导出为 Markdown
+## 9. 数据迁移与恢复
 
-plan_v7.json 是计划的主数据源。可以导出为可读的 Markdown 概览：
+从旧数据模型升级一次：
 
-```bash
-# 输出到终端
-python -m study_trace plan-export
-
-# 写入文件
-python -m study_trace plan-export -o docs/计划概览.md
+```powershell
+python -m study_trace migrate-legacy
 ```
 
-### 阶段推进规则
+迁移会先创建 `data/study_log.pre-legacy-migration.json`，再把旧收尾字段转换为 `outcome / outcome_summary / evidence / blocker / next_checkpoint`。命令幂等，重复运行不会重复修改。
 
-| 操作 | 说明 |
-|------|------|
-| AI 手动判定后推进 | AI 分析 exit_criteria 满足后调用 `complete_phase()` 推进 |
-| 手动推进 | `python -c "from study_trace.plan_progress import complete_phase; complete_phase(1)"` |
-| 更新 checklist | `python -c "from study_trace.plan_progress import update_checklist; update_checklist(1, 0, True)"` |
-
-### 学习负荷对应
-
-```
-保链日 → 1 块（90分钟） — 晚睡/生病/刚恢复时用
-标准日 → 3 块（270分钟） — 默认目标
-强化日 → 4 块（360分钟） — 状态好时
-5块日  → 5 块（450分钟） — 每周最多1~2次
-```
-
-启动期第1周目标：**8~12 块/周**
-
----
-
-## 8. 数据说明
-
-### 文件结构
-
-```
-study_trace/
-├── data/
-│   ├── study_log.json      ← 学习记录（主数据）
-│   ├── study_log.json.bak  ← 自动备份
-│   ├── summary.json        ← 自动生成的摘要快照
-│   └── plan_v7.json        ← 学习计划 v7 结构化数据
-├── logs/
-│   └── 学习周报_*.md       ← 生成的周报
-├── study_trace/
-│   ├── analyze.py          ← 分析引擎
-│   ├── storage.py          ← 数据持久化
-│   ├── syllabus.py         ← study-assistant 联动
-│   ├── status_md.py        ← STATUS.md 读写
-│   ├── profile.py          ← 用户画像系统
-│   ├── plan_progress.py    ← 学习计划 v7 进度管理
-│   └── gui.py              ← 问卷 GUI
-├── run.py                  ← 问卷启动入口
-└── USAGE.md                ← 本说明书
-```
-
-`STATUS.md` 是外部联动文件，不位于本仓库。路径优先级为环境变量 `STATUS_MD_PATH`，其次为 `C:/.a/学习计划v7/STATUS.md`。
-
-使用 `STUDY_TRACE_DATA_DIR` 进行隔离运行时不会自动改变该外部路径；若命令会同步 `STATUS.md`，请同时将 `STATUS_MD_PATH` 指向临时文件。
-
-### 数据格式
-
-每条学习记录包含：
-```json
-{
-  "date": "2026-07-17",
-  "type": "study",
-  "duration_hours": 1.0,
-  "blocks": [6],
-  "v7_task_ref": "phase1-week1",
-  "estimate_minutes": 90,
-  "must_status": "done",
-  "variance_reason": "",
-  "task_mode": "挑战",
-  "support_level": "独立",
-  "content": "单进程TCP echo",
-  "category": "编码",
-  "stuck_point": "无",
-  "next_start": "多进程echo",
-  "status": "流畅",
-  "mastery": 4,
-  "sleep_hours": 8.0
-}
-```
-
----
-
-## 9. 已知限制
-
-- **计划推进自动化**：checklist 完成状态和阶段推进需手动调用 API（或让 AI 判定），不会根据学习内容自动匹配推进
-- **query 命令**：暂不支持按日期/类别/状态过滤导出记录，需要可编辑 `data/study_log.json`
-- **关键约束非强制**：睡眠不足和周日提醒均为弹窗提示，不阻止提交，自律仍需自己把控
-
----
+主记录保存还会维护 `data/study_log.json.bak`。不要手工编辑 `data/summary.json`，可用 `python -m study_trace summary` 重建。
 
 ## 10. 常见问题
 
-### Q: 问卷没有弹出？
+### Dashboard 打不开
 
-手动启动问卷：
-```bash
+```powershell
+python -m compileall -q study_trace run.py
 python run.py
 ```
 
-### Q: 忘记填写某天的记录了？
+Tkinter 缺失时需要安装带 Tk 支持的 Python。
 
-可以运行 `python -m study_trace checkin`，在日期问题中给出要补记的 `YYYY-MM-DD`；它会按该日期保存，而不是默认为今天。也可以让 AI 按同一套问题帮你补填。
+### 计时器提示已有会话
 
-### Q: 数据会不会丢失？
+先查看：
 
-每次保存都会自动备份到 `study_log.json.bak`。如果数据损坏，可以用备份恢复。
+```powershell
+python -m study_trace timer status --json
+```
 
-### Q: 换了电脑怎么办？
+运行中可暂停或结束；暂停中可继续或结束。不要删除计时文件绕过状态机。
 
-把整个 `study_trace` 文件夹复制到新电脑，确保 Python 可用即可。
+### AI 不可用
 
-### Q: 怎么修改学习计划 v7 的阶段数据？
+检查共享 `.env` 的 `OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL`。也可以使用 `closeout prepare --no-ai` 完成本地提问流程。
 
-编辑 `data/plan_v7.json`，修改对应字段后保存即可。也找 AI 帮你改。
+### Joplin 不可用
 
-### Q: 怎么和 AI 对话？
+确认 Joplin 正在运行、Web Clipper 已启用且 token 正确。故障只影响任务笔记，不影响主记录。
 
-直接告诉支持本仓库工具的 AI “帮我记录今天”即可。它应先问学习/休息、实际内容、时长、卡点和必要的时间重叠关系，再展示草稿；你明确说“确认保存”后才可以写入。
+### 今天学多了或少了
 
-AI 不应把计划、上一条记录、模糊匹配结果或自己的推测当成你的回答，也不应因为一次对话自动完成知识点或 v7 checklist。没有接入聊天 agent 时，`python -m study_trace checkin` 提供同样的逐题流程。
+不调整任务序列。少了就跨天继续同一检查点；多了就闭环、刷新、领取下一项。这是任务图本身的弹性，不依赖分钟估计。

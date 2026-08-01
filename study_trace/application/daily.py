@@ -38,5 +38,5 @@ def require_current_card(plan: dict) -> dict:
     """Return the only executable card or fail closed."""
     cards = plan.get("cards") or []
     if plan.get("state") != "ready" or not cards:
-        raise DailyPlanError(plan.get("message") or "当前没有可执行检查点")
+        raise DailyPlanError(plan.get("message") or "当前没有可执行动作")
     return cards[0]

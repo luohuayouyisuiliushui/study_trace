@@ -1,3 +1,5 @@
+from freezegun import freeze_time
+
 from study_trace.analyze import get_report
 from study_trace.tagging import resolve_learning_tags, with_inferred_learning_tags
 
@@ -10,7 +12,7 @@ def _untagged_record():
         "category": "",
         "material_type": [],
         "action_type": [],
-        "status_green": "服务端构建通过，调试笔记已记录",
+        "outcome_summary": "服务端构建通过，调试笔记已记录",
     }
 
 
@@ -39,6 +41,7 @@ def test_explicit_tags_remain_authoritative():
     assert with_inferred_learning_tags(record) == record
 
 
+@freeze_time("2026-07-24")
 def test_report_displays_and_aggregates_inferred_tags_without_mutating_records():
     record = _untagged_record()
 

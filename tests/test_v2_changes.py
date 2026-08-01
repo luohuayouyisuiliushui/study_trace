@@ -10,7 +10,6 @@ import pytest
 
 from study_trace import analyze, storage
 from study_trace.__main__ import _cmd_log, _write_csv, _write_report, main
-from study_trace.gui import expected_block_hours, has_block_hour_mismatch
 from study_trace.storage import BLOCK_NAMES, MAX_BLOCK, load_all, save_all, validate_record
 
 
@@ -23,7 +22,7 @@ def _make_record(**overrides) -> dict:
         "content": "test",
         "category": "编码",
         "stuck_point": "无",
-        "status": "流畅",
+        "outcome": "partial",
         "mastery": 3,
         "sleep_hours": 8.0,
         "rest_reason": "",
@@ -34,16 +33,15 @@ def _make_record(**overrides) -> dict:
 
 
 class TestValidateRecord:
-    def test_valid_record_and_legacy_status_are_accepted(self):
+    def test_valid_record_is_accepted(self):
         assert validate_record(_make_record()) == []
-        assert validate_record(_make_record(status="未记录")) == []
 
     @pytest.mark.parametrize(
         ("changes", "field"),
         [
             ({"type": "sleep"}, "type"),
             ({"date": "2026/07/20"}, "date"),
-            ({"status": "超级流畅"}, "status"),
+            ({"outcome": "unknown"}, "outcome"),
             ({"duration_hours": float("nan")}, "duration_hours"),
             ({"blocks": [1, 1]}, "blocks"),
             ({"mastery": True}, "mastery"),
@@ -56,7 +54,7 @@ class TestValidateRecord:
 
     def test_save_all_rejects_invalid_record(self):
         with pytest.raises(ValueError, match="记录数据校验失败"):
-            save_all([_make_record(status="无效状态", blocks=[0])])
+            save_all([_make_record(outcome="unknown", blocks=[0])])
         assert load_all() == []
 
     def test_rest_record_only_requires_common_fields(self):
@@ -65,7 +63,6 @@ class TestValidateRecord:
 
 class TestCliLogExtension:
     def test_cli_log_writes_extended_fields(self, monkeypatch):
-        monkeypatch.setattr(storage, "_sync_status_md", lambda record: None)
         _cmd_log([
             "--content", "CLI 全字段测试",
             "--hours", "2.5",
@@ -76,20 +73,18 @@ class TestCliLogExtension:
             "--action", "阅读,调试/排查",
             "--estimate", "120",
             "--v7-task-ref", "phase1-week1",
-            "--must-status", "done",
+            "--outcome", "done",
             "--variance-reason", "低估了调试时间",
             "--task-mode", "挑战",
             "--support-level", "独立",
-            "--status-done", "完成测试",
-            "--status-green", "pytest 通过",
-            "--status-blocked", "无",
-            "--status-next", "继续验证",
-            "--status-must", "保留记录",
-            "--status-should", "补充测试",
-            "--status-could", "整理笔记",
+            "--outcome-summary", "完成测试",
+            "--evidence", "C:/work/evidence/pytest.txt",
+            "--blocker", "无",
+            "--next-checkpoint", "继续验证",
         ])
 
         record = load_all()[0]
+        assert record["duration_source"] == "manual"
         assert record["blocks"] == [1, 3]
         assert record["sleep_hours"] == 8.0
         assert record["mastery"] == 4
@@ -97,19 +92,16 @@ class TestCliLogExtension:
         assert record["action_type"] == ["阅读", "调试/排查"]
         assert record["task_mode"] == "挑战"
         assert record["support_level"] == "独立"
-        assert record["status_done"] == "完成测试"
-        assert record["status_green"] == "pytest 通过"
-        assert record["status_blocked"] == "无"
-        assert record["status_next"] == "继续验证"
-        assert record["status_must"] == "保留记录"
-        assert record["status_should"] == "补充测试"
-        assert record["status_could"] == "整理笔记"
+        assert record["outcome"] == "done"
+        assert record["outcome_summary"] == "完成测试"
+        assert record["evidence"] == ["C:/work/evidence/pytest.txt"]
+        assert record["blocker"] == "无"
+        assert record["next_checkpoint"] == "继续验证"
 
     def test_cli_log_keeps_saved_record_when_marker_write_fails(self, monkeypatch):
         def fail_marker():
             raise RuntimeError("marker")
 
-        monkeypatch.setattr(storage, "_sync_status_md", lambda record: None)
         monkeypatch.setattr(storage, "write_marker", fail_marker)
 
         _cmd_log(["--content", "marker failure", "--hours", "1"])
@@ -124,12 +116,14 @@ class TestCliLogExtension:
 
 
 class TestTopLevelCli:
-    def test_direct_status_and_legacy_analyze_route(self, monkeypatch, capsys):
-        monkeypatch.setattr(analyze, "get_status", lambda: {"ok": True})
-        main(["status"])
+    def test_direct_overview_and_analyze_route(self, monkeypatch, capsys):
+        from study_trace.application import analysis as service
+
+        monkeypatch.setattr(service, "overview", lambda days=None: {"ok": True})
+        main(["overview"])
         assert json.loads(capsys.readouterr().out) == {"ok": True}
 
-        main(["analyze", "status"])
+        main(["analyze", "overview"])
         assert json.loads(capsys.readouterr().out) == {"ok": True}
 
     def test_direct_plan_export_route(self, monkeypatch, capsys):
@@ -141,8 +135,9 @@ class TestTopLevelCli:
 
     def test_direct_report_route_uses_runtime_log_dir(self, monkeypatch, tmp_path, capsys):
         import study_trace.__main__ as cli
+        from study_trace.application import analysis as service
 
-        monkeypatch.setattr(analyze, "get_report", lambda: "# report")
+        monkeypatch.setattr(service, "report_text", lambda: "# report")
         runtime_data_dir = tmp_path / "isolated-runtime" / "data"
         storage.set_data_dir(runtime_data_dir)
         project_root = tmp_path / "project-root"
@@ -156,24 +151,12 @@ class TestTopLevelCli:
         assert not (project_root / "logs").exists()
 
     def test_direct_export_writes_csv(self, tmp_path, capsys):
-        save_all([_make_record(status_done="导出覆盖")])
+        save_all([_make_record(outcome_summary="导出覆盖")])
         output = tmp_path / "records.csv"
         main(["export", "--format", "csv", "--output", str(output)])
         assert "已导出" in capsys.readouterr().out
         rows = list(csv.DictReader(io.StringIO(output.read_text(encoding="utf-8-sig"))))
-        assert rows[0]["status_done"] == "导出覆盖"
-
-
-class TestBlockHourValidation:
-    def test_expected_hours_and_matching_values(self):
-        assert expected_block_hours([1, 2]) == 3.0
-        assert not has_block_hour_mismatch([1, 2], 3.0)
-        assert not has_block_hour_mismatch([1], 2.5)
-
-    def test_mismatch_and_empty_values(self):
-        assert has_block_hour_mismatch([1], 2.6)
-        assert not has_block_hour_mismatch([], 4.0)
-        assert not has_block_hour_mismatch([1], None)
+        assert rows[0]["outcome_summary"] == "导出覆盖"
 
 
 class TestReportAndCsvExport:
@@ -195,7 +178,7 @@ class TestReportAndCsvExport:
                 action_type=["阅读", "调试/排查"],
                 task_mode="挑战",
                 support_level="独立",
-                status_done="完成导出",
+                outcome_summary="完成导出",
                 future_field="kept",
             )
         ])
@@ -205,7 +188,7 @@ class TestReportAndCsvExport:
         assert row["action_type"] == "阅读;调试/排查"
         assert row["task_mode"] == "挑战"
         assert row["support_level"] == "独立"
-        assert row["status_done"] == "完成导出"
+        assert row["outcome_summary"] == "完成导出"
         assert row["future_field"] == "kept"
 
     def test_export_csv_empty_has_header_and_writer_uses_utf8_sig(self, tmp_path):

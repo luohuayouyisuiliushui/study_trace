@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tests.test_application_closeout import GREEN_TEXT, _card
+from tests.test_ai_checkin import _capability_card
 
 
 def _client(monkeypatch, card):
@@ -81,3 +82,19 @@ def test_evidence_api_rejects_browser_path_and_checkpoint_fields(tmp_path: Path,
     assert response.json()["error"]["code"] == "request_validation_failed"
     assert str(tmp_path / "outside.txt") not in response.text
     assert not (tmp_path / "outside.txt").exists()
+
+
+def test_capability_verification_without_timer_reports_missing_requirement(
+    tmp_path: Path,
+    monkeypatch,
+):
+    client, settings = _client(monkeypatch, _capability_card(tmp_path))
+
+    with client:
+        _headers(client, settings)
+        response = client.get("/api/v1/evidence/verification")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "missing"
+    assert response.json()["errors"] == ["没有可验证的计时会话"]
+    assert response.json()["action_id"] == "task:phase2-t0-01:r2:capability-gate"

@@ -53,8 +53,12 @@ def plan_check(source_dir: str | None = None) -> dict:
     return plan_progress.check_plan_mirror(source_dir=source_dir)
 
 
+def report_text() -> str:
+    return analyze.get_report(records=_records())
+
+
 def report() -> tuple[str, Path]:
-    text = analyze.get_report(records=_records())
+    text = report_text()
     destination = storage.get_data_dir() / "exports"
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"study_report_{dt.datetime.now():%Y%m%d_%H%M%S}.md"
@@ -62,8 +66,12 @@ def report() -> tuple[str, Path]:
     return text, path
 
 
+def plan_export_text() -> str:
+    return plan_progress.export_plan_markdown()
+
+
 def plan_export() -> tuple[str, Path]:
-    text = plan_progress.export_plan_markdown()
+    text = plan_export_text()
     destination = storage.get_data_dir() / "exports"
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"plan_{dt.datetime.now():%Y%m%d_%H%M%S}.md"

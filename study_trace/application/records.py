@@ -234,10 +234,16 @@ def due_reviews(
 ) -> list[dict]:
     from study_trace.daily_plan import load_catalog
 
-    return review.due_reviews(
+    catalog = load_catalog(catalog_path)
+    return review.project_review_queue(
         list_records(),
+        catalog["review_policy"],
         today or dt.date.today(),
-        load_catalog(catalog_path)["review_policy"],
+        current_task_revisions={
+            str(task["id"]): task["revision"]
+            for task in catalog["tasks"]
+            if isinstance(task, dict) and task.get("id")
+        },
     )
 
 
@@ -248,6 +254,8 @@ def save_review(
     catalog_path: Path | str | None = None,
 ) -> dict:
     from study_trace.daily_plan import load_catalog
+
+    catalog = load_catalog(catalog_path)
     records = list_records()
     source = next(
         (
@@ -266,8 +274,16 @@ def save_review(
         values["evidence"],
         confirmed=values.get("confirmed") is True,
         existing_records=records,
-        policy=load_catalog(catalog_path)["review_policy"],
+        policy=catalog["review_policy"],
         reviewed_on=values.get("record_date"),
+        dimension=values.get("dimension"),
+        stage=values.get("stage"),
+        action_kind=str(values.get("action_kind") or "review"),
+        current_task_revisions={
+            str(task["id"]): task["revision"]
+            for task in catalog["tasks"]
+            if isinstance(task, dict) and task.get("id")
+        },
     )
     saved = storage.add_record(
         record,

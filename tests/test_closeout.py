@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from study_trace import ai_checkin, closeout, joplin_api, session_timer, storage
+from tests.test_ai_checkin import _capability_card, _stop_capability_timer
+from tests.test_task_evidence import init_capability_repository
 
 
 GREEN_TEXT = """schema: green-evidence-v1
@@ -282,3 +284,77 @@ def test_callers_use_closeout_workflow_instead_of_ai_checkin_implementation():
         assert "ai_checkin.prepare_checkin" not in source
         assert "ai_checkin.save_draft" not in source
         assert "ai_checkin.load_draft" not in source
+
+
+def test_local_record_append_precedes_every_joplin_side_effect(
+    tmp_path: Path,
+    monkeypatch,
+):
+    events = []
+    actual_save = ai_checkin.save_confirmed
+
+    def save_first(*args, **kwargs):
+        record = actual_save(*args, **kwargs)
+        events.append("local")
+        return record
+
+    def get_note(_task):
+        assert len(storage.load_all()) == 1
+        events.append("joplin-get")
+        return {"id": "note-1"}
+
+    monkeypatch.setattr(ai_checkin, "save_confirmed", save_first)
+    monkeypatch.setattr(joplin_api, "get_or_create_task_note", get_note)
+    monkeypatch.setattr(
+        joplin_api,
+        "append_confirmed",
+        lambda *_args, **_kwargs: events.append("joplin-append") or {},
+    )
+
+    closeout.confirm_closeout(
+        _draft(tmp_path), _card(), confirmed=True, work_root=tmp_path
+    )
+
+    assert events == ["local", "joplin-get", "joplin-append"]
+
+
+def test_capability_prepare_and_confirm_collect_evidence_once_each(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from study_trace import task_evidence
+
+    init_capability_repository(tmp_path)
+    _stop_capability_timer()
+    card = _capability_card(tmp_path)
+    actual_collect = task_evidence.collect_task_evidence
+    calls = 0
+
+    def count_collect(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return actual_collect(*args, **kwargs)
+
+    monkeypatch.setattr(task_evidence, "collect_task_evidence", count_collect)
+    prepared = closeout.prepare_closeout(card, use_ai=False, work_root=tmp_path)
+    draft = prepared["draft"]
+    draft.update(
+        {
+            "support_level": "独立",
+            "theory_gate_passed": True,
+            "prediction": "prediction",
+            "observation": "observation",
+            "conclusion": "conclusion",
+            "generative_help_used": False,
+        }
+    )
+
+    closeout.confirm_closeout(
+        draft,
+        card,
+        confirmed=True,
+        work_root=tmp_path,
+        sync_joplin=False,
+    )
+
+    assert calls == 2

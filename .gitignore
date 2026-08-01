@@ -25,6 +25,10 @@ Thumbs.db
 data/study_log.json
 data/plan_v7.json
 data/summary.json
+data/session_timer.json
+data/checkin-drafts/
+data/exports/
+data/study_log.pre-legacy-migration.json
 data/*.bak
 data/.write.lock
 data/web-server.json

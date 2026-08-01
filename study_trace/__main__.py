@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 ANALYSIS_COMMANDS = {
-    "status",
+    "overview",
     "weekly",
     "monthly",
     "trends",
@@ -38,25 +38,37 @@ ANALYSIS_COMMANDS = {
 
 HELP = """\
 用法：
-  python -m study_trace                         打开每日学习问卷
-  python -m study_trace status|weekly|monthly   运行分析命令
+  python -m study_trace                         打开阶段二每日 Dashboard
+  python -m study_trace web [--no-open]         启动本机 Web 应用
+  python -m study_trace desktop                 打开 Tkinter Dashboard
+  python -m study_trace overview|weekly|monthly 运行分析命令
   python -m study_trace report|plan|plan-export 生成报告或计划概览
   python -m study_trace export --format csv -o records.csv
   python -m study_trace analyze [命令]           兼容旧版分析入口
   python -m study_trace log --content "xxx" --hours 2
   python -m study_trace checkin                  启动逐题对话式记录
   python -m study_trace checkin --questions --type study --record-date 2026-07-21
+  python -m study_trace daily-plan --readiness normal --stop-at 22:10
+  python -m study_trace timer start|pause|resume|stop|status --json
+  python -m study_trace closeout prepare
+  python -m study_trace closeout save --draft <path> --confirm ...
+  python -m study_trace verify --format json       只读验证当前动作证据
+  python -m study_trace review list --json          查看 1/3/7/14/30 自适应复习队列
+  python -m study_trace migrate-legacy
   python -m study_trace validate                数据完整性校验
 
 CLI 快速记录：
   python -m study_trace log --content "学习内容" --hours 2
-  python -m study_trace log -c "内容" -t 1.5 -s 流畅 --category "编码 | 项目"
-   估时校准：--estimate 90 --v7-task-ref phase1-week1 --must-status done
+  python -m study_trace log -c "内容" -t 1.5 --category "编码 | 项目"
+   估时校准：--estimate 90 --v7-task-ref phase1-week1 --outcome partial
    任务标注：--task-mode 挑战 --support-level 独立
-  STATUS 收尾：--status-next "继续验证" --status-should "补充测试" --status-could "整理笔记"
 
 对话式记录：
   checkin 只收集明确回答，先展示草稿；输入“确认保存”后才写入。
+
+阶段二执行卡：
+  daily-plan 只读联动 v7、study_trace 和 study-assistant，不自动推进或写回。
+  每次只给首个未闭环动作；精力高低不改变顺序，完成后刷新即可继续。
 """
 
 
@@ -65,42 +77,300 @@ def _cmd_web(argv: Sequence[str]) -> None:
     from study_trace import web_launcher
 
     parser = argparse.ArgumentParser(prog="python -m study_trace web")
-    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--no-open", action="store_true", help="启动服务但不打开浏览器")
     parsed = parser.parse_args(list(argv))
     web_launcher.run_web(open_browser=not parsed.no_open)
 
 
+def _cmd_daily_plan(argv: Sequence[str]) -> None:
+    """生成只读的阶段二今日执行卡。"""
+    from study_trace.application import daily as service
+    from study_trace.daily_plan import (
+        DailyPlanError,
+        format_json,
+        format_markdown,
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="python -m study_trace daily-plan",
+        description="读取三套系统，生成阶段二的单步执行卡（不写入任何数据）",
+    )
+    parser.add_argument("--date", default=None, help="计划日期 YYYY-MM-DD，默认今天")
+    parser.add_argument(
+        "--readiness", choices=["low", "normal", "high"], default=None,
+        help="当天睡眠/精力状态",
+    )
+    parser.add_argument("--stop-at", default=None, help="可选最晚收尾时间 HH:MM，不是时长估计")
+    parser.add_argument("--track", choices=["required", "enhancement"], default="required", help="必修或增强轨道")
+    parser.add_argument("--task", default=None, help="显式指定 phase2 任务 id")
+    parser.add_argument("--catalog", default=None, help="任务图文件或学习计划 v7 目录")
+    parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    parser.add_argument("--interactive", action="store_true", help="询问当天精力和最晚收尾时间")
+    parsed = parser.parse_args(list(argv))
+    if parsed.interactive:
+        def ask_choice(prompt: str, choices: dict[str, object], default: str | None = None):
+            while True:
+                answer = input(prompt).strip()
+                if not answer and default is not None:
+                    answer = default
+                if answer in choices:
+                    return choices[answer]
+                print(f"请输入：{', '.join(choices)}")
+
+        if parsed.readiness is None:
+            parsed.readiness = ask_choice(
+                "睡眠/精力（1=low, 2=normal, 3=high，默认2）: ",
+                {"1": "low", "2": "normal", "3": "high"},
+                "2",
+            )
+        if parsed.stop_at is None:
+            parsed.stop_at = input("最晚几点收尾（HH:MM，可留空）: ").strip() or None
+    try:
+        plan = service.get_daily_plan(
+            date=parsed.date,
+            readiness=parsed.readiness,
+            stop_at=parsed.stop_at,
+            track=parsed.track,
+            task_override=parsed.task,
+            catalog_path=parsed.catalog,
+        )
+    except (DailyPlanError, ValueError) as error:
+        parser.error(str(error))
+        return
+    sys.stdout.write(format_json(plan) if parsed.format == "json" else format_markdown(plan))
+
+
+def _cmd_timer(argv: Sequence[str]) -> None:
+    """Control the persistent study_trace focus timer."""
+    from study_trace import session_timer
+    from study_trace.application import timer as service
+    from study_trace.daily_plan import DailyPlanError
+
+    parser = argparse.ArgumentParser(prog="python -m study_trace timer")
+    sub = parser.add_subparsers(dest="action", required=True)
+    start_parser = sub.add_parser("start", help="启动当前检查点计时")
+    start_parser.add_argument("--task", default=None, help="可选任务 id；默认取今日执行卡")
+    start_parser.add_argument("--checkpoint", default=None, help="可选检查点 id；默认取今日执行卡")
+    start_parser.add_argument("--stop-at", default=None, help="可选最晚收尾时间 HH:MM")
+    start_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    for action in ("pause", "resume", "stop", "status"):
+        sub.add_parser(action).add_argument("--json", action="store_true", help="输出 JSON")
+    parsed = parser.parse_args(list(argv))
+
+    try:
+        if parsed.action == "start":
+            result = service.start_current_timer(
+                task_override=parsed.task,
+                stop_at=parsed.stop_at,
+                expected_checkpoint=parsed.checkpoint,
+            )
+        elif parsed.action == "pause":
+            result = service.pause_timer()
+        elif parsed.action == "resume":
+            result = service.resume_timer()
+        elif parsed.action == "stop":
+            result = service.stop_timer()
+        else:
+            result = service.get_timer_status()
+    except (session_timer.TimerError, DailyPlanError) as error:
+        parser.error(str(error))
+        return
+
+    if parsed.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    elapsed = float(result.get("elapsed_seconds") or 0)
+    print(
+        f"计时器：{result.get('state', 'unknown')} | "
+        f"{int(elapsed // 3600):02d}:{int(elapsed % 3600 // 60):02d}:{int(elapsed % 60):02d} | "
+        f"{result.get('task_id', '-')} / {result.get('checkpoint_id', '-')}"
+    )
+
+
+def _cmd_closeout(argv: Sequence[str]) -> None:
+    """Prepare or confirm a semi-automatic checkpoint closeout."""
+    from study_trace import closeout
+    from study_trace.application import closeout as service
+    from study_trace.daily_plan import DailyPlanError
+
+    parser = argparse.ArgumentParser(prog="python -m study_trace closeout")
+    sub = parser.add_subparsers(dest="action", required=True)
+    prepare_parser = sub.add_parser("prepare", help="生成 AI/本地提问收尾草稿")
+    prepare_parser.add_argument("--no-ai", action="store_true", help="只用本地提问，不调用模型")
+    prepare_parser.add_argument("--task", default=None)
+    prepare_parser.add_argument("--track", choices=["required", "enhancement"], default="required")
+    prepare_parser.add_argument("--catalog", default=None)
+    prepare_parser.add_argument("--output", default=None)
+    save_parser = sub.add_parser("save", help="明确确认后保存草稿")
+    save_parser.add_argument("--draft", required=True)
+    save_parser.add_argument("--catalog", default=None)
+    save_parser.add_argument("--confirm", action="store_true")
+    save_parser.add_argument("--outcome", choices=sorted(closeout.OUTCOMES), default=None)
+    save_parser.add_argument("--summary", default=None)
+    save_parser.add_argument("--blocker", default=None)
+    save_parser.add_argument("--next-checkpoint", default=None)
+    save_parser.add_argument("--support-level", choices=sorted(closeout.SUPPORT_LEVELS), default=None)
+    save_parser.add_argument("--theory-gate-passed", action="store_true")
+    save_parser.add_argument("--evidence", nargs="*", default=None)
+    save_parser.add_argument("--record-date", default=None)
+    parsed = parser.parse_args(list(argv))
+
+    try:
+        if parsed.action == "prepare":
+            prepared = service.prepare_cli_closeout(
+                use_ai=not parsed.no_ai,
+                task_override=parsed.task,
+                track=parsed.track,
+                catalog_path=parsed.catalog,
+                output=parsed.output,
+            )
+            payload = {**prepared, "draft_path": str(prepared["draft_path"])}
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return
+
+        if not parsed.confirm:
+            raise closeout.CloseoutError("保存需要显式传入 --confirm")
+        updates = {
+            "outcome": parsed.outcome,
+            "outcome_summary": parsed.summary,
+            "blocker": parsed.blocker,
+            "next_checkpoint": parsed.next_checkpoint,
+            "support_level": parsed.support_level,
+            "evidence": parsed.evidence,
+            "theory_gate_passed": True if parsed.theory_gate_passed else None,
+        }
+        receipt = service.confirm_cli_closeout(
+            parsed.draft,
+            updates,
+            confirmed=True,
+            catalog_path=parsed.catalog,
+            record_date=parsed.record_date,
+        )
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    except (closeout.CloseoutError, DailyPlanError, ValueError) as error:
+        parser.error(str(error))
+
+
+def _cmd_migrate_legacy() -> None:
+    from study_trace.application import maintenance as service
+
+    print(json.dumps(service.migrate_legacy("MIGRATE"), ensure_ascii=False, indent=2))
+
+
+def _cmd_verify(argv: Sequence[str]) -> None:
+    """Read and verify the current checkpoint without writing progress."""
+    from study_trace.application import closeout as service
+    from study_trace.daily_plan import DailyPlanError
+    from study_trace.workspace import WorkspaceError
+
+    parser = argparse.ArgumentParser(
+        prog="python -m study_trace verify",
+        description="只读验证当前阶段二检查点的结构化 Green 和最终任务绑定",
+    )
+    parser.add_argument("--catalog", default=None)
+    parser.add_argument("--task", default=None)
+    parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--track", choices=["required", "enhancement"], default="required")
+    parser.add_argument("--work-root", default=None)
+    parser.add_argument("--format", choices=["text", "json"], default="text")
+    parsed = parser.parse_args(list(argv))
+    try:
+        result = service.verify_selected_checkpoint(
+            task_override=parsed.task,
+            checkpoint_id=parsed.checkpoint,
+            track=parsed.track,
+            catalog_path=parsed.catalog,
+            work_root=parsed.work_root,
+        )
+    except (DailyPlanError, WorkspaceError, ValueError) as error:
+        parser.error(str(error))
+        return
+
+    if parsed.format == "json":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"Green: {result['status']}")
+        for error in result.get("errors", []):
+            print(f"- {error}")
+    if result["status"] != "pass":
+        raise SystemExit(1)
+
+
+def _cmd_review(argv: Sequence[str]) -> None:
+    """List or append confirmed review records."""
+    from study_trace import review
+    from study_trace.application import records as service
+    from study_trace.daily_plan import DailyPlanError
+
+    parser = argparse.ArgumentParser(prog="python -m study_trace review")
+    sub = parser.add_subparsers(dest="action", required=True)
+    list_parser = sub.add_parser("list", help="列出到期复习和强化项")
+    list_parser.add_argument("--json", action="store_true")
+    list_parser.add_argument("--catalog", default=None)
+    save_parser = sub.add_parser("save", help="确认并追加一条复习记录")
+    save_parser.add_argument("--source-record-id", required=True)
+    save_parser.add_argument("--interval-days", required=True, type=int)
+    save_parser.add_argument(
+        "--result",
+        required=True,
+        choices=sorted(review.REVIEW_RESULTS | review.ADAPTIVE_REVIEW_RESULTS),
+    )
+    save_parser.add_argument("--dimension", choices=("theory", "practice"))
+    save_parser.add_argument("--stage", type=int)
+    save_parser.add_argument(
+        "--action-kind",
+        choices=("review", "reinforcement"),
+        default="review",
+    )
+    save_parser.add_argument("--evidence", required=True, nargs="+")
+    save_parser.add_argument("--record-date", default=None)
+    save_parser.add_argument("--catalog", default=None)
+    save_parser.add_argument("--confirm", action="store_true")
+    parsed = parser.parse_args(list(argv))
+    try:
+        if parsed.action == "list":
+            queue = service.due_reviews(catalog_path=parsed.catalog)
+            if parsed.json:
+                print(json.dumps(queue, ensure_ascii=False, indent=2))
+            elif not queue:
+                print("当前无到期复习")
+            else:
+                for item in queue:
+                    identity = (
+                        f"{item.get('task_id', '-')} / {item['dimension']}"
+                        if item.get("dimension")
+                        else item.get("checkpoint_id", "-")
+                    )
+                    print(
+                        f"{item['kind']} {identity} "
+                        f"第 {item['interval_days']} 天（到期 {item['due_date']}）"
+                    )
+            return
+        saved = service.save_review(
+            {
+                "source_record_id": parsed.source_record_id,
+                "interval_days": parsed.interval_days,
+                "dimension": parsed.dimension,
+                "stage": parsed.stage,
+                "action_kind": parsed.action_kind,
+                "result": parsed.result,
+                "evidence": parsed.evidence,
+                "record_date": parsed.record_date,
+                "confirmed": parsed.confirm,
+            },
+            catalog_path=parsed.catalog,
+        )
+        print(json.dumps(saved, ensure_ascii=False, indent=2))
+    except (DailyPlanError, ValueError) as error:
+        parser.error(str(error))
+
+
 def _cmd_validate() -> None:
     """检查当前记录的模式错误和常见数据质量问题。"""
-    from collections import Counter
+    from study_trace.application import maintenance as service
 
-    from study_trace.storage import load_all, validate_record
-
-    records = load_all()
-    issues: list[str] = []
-    dates: Counter[str] = Counter()
-    for index, record in enumerate(records):
-        date = record.get("date", "?")
-        dates[date] += 1
-        issues.extend(validate_record(record, index))
-
-        content = record.get("content", "")
-        duration = record.get("duration_hours")
-        if (
-            record.get("type") == "study"
-            and not str(content).strip()
-            and not duration
-            and not record.get("blocks")
-        ):
-            issues.append(f"[{index}] {date}: 空学习记录（无内容/时长/学习块）")
-        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 12:
-            issues.append(f"[{index}] {date}: 时长 {duration}h 异常（超过 12h）")
-        if "record_id" not in record:
-            issues.append(f"[{index}] {date}: 缺少 record_id（旧记录，不影响功能）")
-
-    for date, count in dates.items():
-        if count > 1:
-            issues.append(f"{date}: 同日 {count} 条记录（可能有重复）")
+    result = service.validate()
+    issues = result["issues"]
 
     if issues:
         print(f"发现 {len(issues)} 个问题：")
@@ -108,20 +378,19 @@ def _cmd_validate() -> None:
             print(f"  - {issue}")
     else:
         print("数据校验通过，无异常。")
-    print(f"共计 {len(records)} 条记录。")
+    print(f"共计 {result['records']} 条记录。")
 
 
 def _cmd_log(argv: Sequence[str]) -> None:
     """通过 CLI 写入一条学习记录。"""
+    from study_trace.application import records as service
     from study_trace.storage import (
         ACTION_OPTIONS,
         MATERIAL_OPTIONS,
         MAX_BLOCK,
         SUPPORT_LEVEL_OPTIONS,
         TASK_MODE_OPTIONS,
-        add_record,
         load_all,
-        write_marker,
     )
 
     def non_negative_float(value: str) -> float:
@@ -160,7 +429,6 @@ def _cmd_log(argv: Sequence[str]) -> None:
     parser = argparse.ArgumentParser(prog="python -m study_trace log", description="快速记录学习日志")
     parser.add_argument("--content", "-c", default="", help="学习内容")
     parser.add_argument("--hours", "-t", type=non_negative_float, default=None, help="学习时长（小时）")
-    parser.add_argument("--status", "-s", default="一般", choices=["流畅", "一般", "吃力", "不想学"], help="学习状态")
     parser.add_argument("--category", default="", help="类别（如 编码 | 项目）")
     parser.add_argument("--stuck", default="", help="卡点描述")
     parser.add_argument("--blocks", "-b", type=block_number, nargs="+", default=[], help="学习块编号（如 1 2 3）")
@@ -170,17 +438,14 @@ def _cmd_log(argv: Sequence[str]) -> None:
     parser.add_argument("--action", default="", help="学习动作，多个值用英文逗号分隔")
     parser.add_argument("--v7-task-ref", default="", help="学习计划 v7 任务引用（不替代 plan_id）")
     parser.add_argument("--estimate", "--estimate-minutes", dest="estimate_minutes", type=non_negative_int, default=None, help="预估用时（分钟）")
-    parser.add_argument("--must-status", default="", choices=["done", "partial", "deferred", "blocked"], help="Must 结果")
+    parser.add_argument("--outcome", default=None, choices=["done", "partial", "deferred", "blocked"], help="本次结果")
     parser.add_argument("--variance-reason", default="", help="实际与预估偏差原因")
     parser.add_argument("--task-mode", choices=TASK_MODE_OPTIONS, default=None, help="任务模式：稳固或挑战")
     parser.add_argument("--support-level", choices=SUPPORT_LEVEL_OPTIONS, default=None, help="支持层级：独立、查文档或与 AI 协作")
-    parser.add_argument("--status-done", default="", help="今日完成内容")
-    parser.add_argument("--status-green", default="", help="可运行证据")
-    parser.add_argument("--status-blocked", default="", help="今日阻塞")
-    parser.add_argument("--status-next", default="", help="下一步起点")
-    parser.add_argument("--status-must", default="", help="明日必须")
-    parser.add_argument("--status-should", default="", help="明日应该")
-    parser.add_argument("--status-could", default="", help="明日可选")
+    parser.add_argument("--outcome-summary", default="", help="本次实际完成内容")
+    parser.add_argument("--evidence", nargs="*", default=[], help="证据文件路径")
+    parser.add_argument("--blocker", default="", help="阻塞事实")
+    parser.add_argument("--next-checkpoint", default="", help="下一检查点")
     parser.add_argument("--notes", default="", help="备注")
     parsed = parser.parse_args(list(argv))
 
@@ -211,7 +476,7 @@ def _cmd_log(argv: Sequence[str]) -> None:
             f"新增 {parsed.hours}h 后总时长可能重复。"
         )
 
-    record = {
+    service.create_ordinary_record({
         "type": "study",
         "duration_hours": parsed.hours,
         "blocks": sorted(parsed.blocks),
@@ -219,39 +484,29 @@ def _cmd_log(argv: Sequence[str]) -> None:
         "category": parsed.category,
         "stuck_point": parsed.stuck or "无",
         "next_start": "",
-        "status": parsed.status,
         "mastery": parsed.mastery,
         "material_type": material,
         "action_type": action,
         "sleep_hours": parsed.sleep,
-        "exercise_correct": None,
-        "exercise_total": None,
         "v7_task_ref": parsed.v7_task_ref or None,
         "estimate_minutes": parsed.estimate_minutes,
-        "must_status": parsed.must_status,
+        "outcome": parsed.outcome,
         "variance_reason": parsed.variance_reason or None,
         "task_mode": parsed.task_mode,
         "support_level": parsed.support_level,
-        "status_done": parsed.status_done,
-        "status_green": parsed.status_green,
-        "status_blocked": parsed.status_blocked,
-        "status_next": parsed.status_next,
-        "status_must": parsed.status_must,
-        "status_should": parsed.status_should,
-        "status_could": parsed.status_could,
+        "outcome_summary": parsed.outcome_summary,
+        "evidence": parsed.evidence,
+        "blocker": parsed.blocker,
+        "next_checkpoint": parsed.next_checkpoint,
         "rest_reason": "",
         "notes": parsed.notes,
-    }
-    add_record(record)
-    try:
-        write_marker()
-    except Exception:
-        pass
+    })
     print(f"已记录：{today} - {parsed.content or '(无内容)'}")
 
 
 def _cmd_checkin(argv: Sequence[str]) -> None:
     """运行逐题对话式记录，或输出给外部 agent 的问题结构。"""
+    from study_trace.application import records as service
     from study_trace.dialogue import (
         DialogueCheckin,
         DialogueCheckinError,
@@ -303,7 +558,7 @@ def _cmd_checkin(argv: Sequence[str]) -> None:
     parser.add_argument(
         "--details",
         action="store_true",
-        help="终端模式下继续逐项询问状态、分类、睡眠等可选字段",
+        help="终端模式下继续逐项询问结果、分类、睡眠等可选字段",
     )
     parsed = parser.parse_args(list(argv))
 
@@ -381,7 +636,11 @@ def _cmd_checkin(argv: Sequence[str]) -> None:
         print("草稿未保存。")
         return
 
-    checkin.save(confirmed=True)
+    service.create_checkin(
+        checkin.answers,
+        confirmed=True,
+        assistant_hours=assistant_hours,
+    )
     print("已保存对话式记录。")
 
 
@@ -460,7 +719,7 @@ def _parse_checkin_terminal_value(key: str, raw: str):
         except ValueError as exc:
             raise DialogueCheckinError("掌握度需要 1-5 的整数") from exc
 
-    if key in {"material_type", "action_type"}:
+    if key in {"material_type", "action_type", "evidence"}:
         if value in {"无", "未记录", "跳过"}:
             return []
         return [
@@ -486,7 +745,7 @@ def _parse_checkin_terminal_value(key: str, raw: str):
         }
         return aliases.get(value.lower(), value)
 
-    if key == "must_status":
+    if key == "outcome":
         aliases = {
             "完成": "done",
             "已完成": "done",
@@ -515,10 +774,10 @@ def _build_analysis_parser() -> argparse.ArgumentParser:
         description="study_trace 学习数据分析工具",
     )
     sub = parser.add_subparsers(dest="command", required=True, help="分析命令")
-    status_parser = sub.add_parser("status", help="当前状态快照 (JSON)")
-    status_parser.add_argument(
+    overview_parser = sub.add_parser("overview", help="当前学习概览 (JSON)")
+    overview_parser.add_argument(
         "--days", type=int, default=None,
-        help="最近 N 个自然日的状态（如 --days 7），默认全部记录",
+        help="最近 N 个自然日的概览（如 --days 7），默认全部记录",
     )
     sub.add_parser("weekly", help="本周 vs 上周对比 (JSON)")
     sub.add_parser("monthly", help="本月 vs 上月对比 (JSON)")
@@ -528,6 +787,8 @@ def _build_analysis_parser() -> argparse.ArgumentParser:
     report_parser = sub.add_parser("report", help="生成周报 Markdown")
     report_parser.add_argument("--full", action="store_true", help="兼容参数，当前与标准 report 相同")
     sub.add_parser("plan", help="学习计划 v7 进度 (文本+JSON)")
+    plan_check_parser = sub.add_parser("plan-check", help="只读检查 v7 Markdown 与本地进度镜像是否漂移")
+    plan_check_parser.add_argument("--source-dir", default=None, help="学习计划 v7 目录（默认 C:/.a/学习计划v7）")
     plan_export_parser = sub.add_parser("plan-export", help="将 plan_v7.json 导出为 Markdown 概览")
     plan_export_parser.add_argument("--output", "-o", default=None, help="输出文件路径（默认 stdout）")
     export_parser = sub.add_parser("export", help="导出学习记录")
@@ -571,54 +832,47 @@ def _write_csv(csv_text: str, output_path: str) -> Path:
 
 
 def _run_analysis_cli(argv: Sequence[str], *, default_command: str) -> None:
-    from study_trace import analyze
+    from study_trace.application import analysis as service
+    from study_trace.application import records as record_service
 
     parser = _build_analysis_parser()
     parsed = parser.parse_args(list(argv) or [default_command])
     command = parsed.command
 
-    if command == "status":
-        if parsed.days is not None:
-            from study_trace import analyze as _analyze
-
-            today = datetime.date.today()
-            start = today - datetime.timedelta(days=parsed.days)
-            all_records = _analyze.load_records()
-            filtered = _analyze.records_in_range(
-                all_records,
-                start.isoformat(),
-                (today + datetime.timedelta(days=1)).isoformat(),
-            )
-            result = analyze.get_status(records=filtered)
-        else:
-            result = analyze.get_status()
+    if command == "overview":
+        result = service.overview(parsed.days)
     elif command == "weekly":
-        result = analyze.get_weekly()
+        result = service.weekly()
     elif command == "monthly":
-        result = analyze.get_monthly()
+        result = service.monthly()
     elif command == "trends":
-        result = analyze.get_trends()
+        result = service.trends()
     elif command == "summary":
-        result = analyze.build_summary()
+        result = service.summary()
     elif command == "syllabus":
-        print(analyze.get_syllabus()["syllabus_text"])
+        print(service.syllabus()["syllabus_text"])
         return
     elif command == "report":
-        report = analyze.get_report()
+        report = service.report_text()
         print(report)
         report_file = _write_report(report)
         print(f"\n报告已保存至: {report_file}")
         return
     elif command == "plan":
-        from study_trace.plan_progress import format_plan_summary, get_plan_progress
+        from study_trace.plan_progress import format_plan_summary
 
-        print(format_plan_summary())
-        print(json.dumps(get_plan_progress(), ensure_ascii=False, indent=2))
+        result = service.plan()
+        print(format_plan_summary(result))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    elif command == "plan-check":
+        result = service.plan_check(source_dir=parsed.source_dir)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if not result["ok"]:
+            raise SystemExit(1)
         return
     elif command == "plan-export":
-        from study_trace.plan_progress import export_plan_markdown
-
-        markdown = export_plan_markdown()
+        markdown = service.plan_export_text()
         output_path = parsed.output
         if output_path:
             path = Path(output_path)
@@ -629,7 +883,7 @@ def _run_analysis_cli(argv: Sequence[str], *, default_command: str) -> None:
             print(markdown)
         return
     elif command == "export":
-        csv_text = analyze.export_csv()
+        csv_text = record_service.export_csv_text()
         if parsed.output:
             path = _write_csv(csv_text, parsed.output)
             print(f"已导出：{path.resolve()}")
@@ -644,11 +898,11 @@ def _run_analysis_cli(argv: Sequence[str], *, default_command: str) -> None:
 
 
 def _run_gui() -> None:
-    """启动 GUI 问卷，并记录未处理异常。"""
+    """启动每日 Dashboard，并记录未处理异常。"""
     try:
-        from study_trace.gui import StudyForm
+        from study_trace.dashboard import Dashboard
 
-        result = StudyForm().show()
+        result = Dashboard().show()
         if isinstance(result, dict) and "date" in result and "type" in result:
             print(f"已记录：{result['date']} ({result['type']})")
         else:
@@ -665,7 +919,7 @@ def _run_gui() -> None:
 
 
 def main(argv: Sequence[str] | None = None, *, analyze_default: str = "summary") -> None:
-    """Dispatch commands; no arguments starts the local Web application."""
+    """分派顶层命令；空参数时启动本机 Web 应用。"""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         _cmd_web([])
@@ -680,10 +934,9 @@ def main(argv: Sequence[str] | None = None, *, analyze_default: str = "summary")
         return
     if command == "desktop":
         if len(args) != 1:
-            raise SystemExit("desktop does not accept arguments")
+            raise SystemExit("desktop 不接受额外参数")
         _run_gui()
         return
-
     if command == "validate":
         _cmd_validate()
         return
@@ -693,10 +946,28 @@ def main(argv: Sequence[str] | None = None, *, analyze_default: str = "summary")
     if command == "checkin":
         _cmd_checkin(args[1:])
         return
+    if command == "daily-plan":
+        _cmd_daily_plan(args[1:])
+        return
+    if command == "timer":
+        _cmd_timer(args[1:])
+        return
+    if command == "closeout":
+        _cmd_closeout(args[1:])
+        return
+    if command == "verify":
+        _cmd_verify(args[1:])
+        return
+    if command == "review":
+        _cmd_review(args[1:])
+        return
+    if command == "migrate-legacy":
+        _cmd_migrate_legacy()
+        return
     if command == "analyze":
         _run_analysis_cli(args[1:], default_command=analyze_default)
         return
-    _run_analysis_cli(args, default_command="status")
+    _run_analysis_cli(args, default_command="overview")
 
 
 if __name__ == "__main__":

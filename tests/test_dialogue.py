@@ -21,8 +21,8 @@ def _complete_study(**overrides):
         "record_date": datetime.date.today().isoformat(),
         "content": "用 gdb 定位 heap buffer overflow",
         "duration_hours": 1.5,
-        "stuck_point": "无",
-        "status_green": "无",
+        "blocker": "无",
+        "evidence": [],
     }
     answers.update(overrides)
     return DialogueCheckin(answers=answers, assistant_hours=assistant_hours)
@@ -51,30 +51,28 @@ class TestDialogueCheckin:
         assert "content" in keys
         assert "record_date" in keys
         assert "duration_hours" in keys
-        assert "stuck_point" in keys
-        assert "status_green" in keys
+        assert "blocker" in keys
+        assert "evidence" in keys
         assert checkin.missing_required() == [
             "record_date",
             "content",
             "duration_hours",
-            "stuck_point",
-            "status_green",
+            "blocker",
+            "evidence",
         ]
 
     def test_draft_keeps_unanswered_optional_fields_unrecorded(self):
         draft = _complete_study(duration_hours=None).build_draft()
 
-        assert draft == {
-            "type": "study",
-            "date": datetime.date.today().isoformat(),
-            "content": "用 gdb 定位 heap buffer overflow",
-            "duration_hours": None,
-            "stuck_point": "无",
-            "status_green": "无",
-        }
-        assert "status" not in draft
+        assert draft["type"] == "study"
+        assert draft["date"] == datetime.date.today().isoformat()
+        assert draft["content"] == "用 gdb 定位 heap buffer overflow"
+        assert draft["duration_hours"] is None
+        assert draft["blocker"] == "无"
+        assert draft["evidence"] == []
+        assert draft["record_id"]
         assert "mastery" not in draft
-        assert "next_start" not in draft
+        assert "next_checkpoint" not in draft
 
     def test_draft_keeps_explicit_task_mode_and_support_level(self):
         draft = _complete_study(
@@ -89,13 +87,13 @@ class TestDialogueCheckin:
         draft = _complete_study(
             v7_task_ref="phase-2/wk-05",
             estimate_minutes=90,
-            must_status="partial",
+            outcome="partial",
             variance_reason="独立排查超出预估",
         ).build_draft()
 
         assert draft["v7_task_ref"] == "phase-2/wk-05"
         assert draft["estimate_minutes"] == 90
-        assert draft["must_status"] == "partial"
+        assert draft["outcome"] == "partial"
         assert draft["variance_reason"] == "独立排查超出预估"
 
     def test_calibration_fields_validate_explicit_answers(self):
@@ -103,8 +101,8 @@ class TestDialogueCheckin:
 
         with pytest.raises(DialogueCheckinError, match="estimate_minutes"):
             checkin.answer("estimate_minutes", 1.5)
-        with pytest.raises(DialogueCheckinError, match="must_status"):
-            checkin.answer("must_status", "unknown")
+        with pytest.raises(DialogueCheckinError, match="outcome"):
+            checkin.answer("outcome", "unknown")
 
     def test_task_mode_and_support_level_validate_explicit_answers(self):
         checkin = _complete_study()
@@ -124,7 +122,7 @@ class TestDialogueCheckin:
             answers={"type": "study", "content": "只说了学习内容"}
         )
 
-        with pytest.raises(IncompleteCheckin, match="record_date.*duration_hours.*stuck_point"):
+        with pytest.raises(IncompleteCheckin, match="record_date.*duration_hours.*blocker"):
             checkin.build_draft()
 
     def test_assistant_time_requires_user_to_state_overlap_relation(self):
@@ -134,8 +132,8 @@ class TestDialogueCheckin:
                 "record_date": datetime.date.today().isoformat(),
                 "content": "阅读 epoll 文档",
                 "duration_hours": 1.0,
-                "stuck_point": "无",
-                "status_green": "无",
+                "blocker": "无",
+                "evidence": [],
             },
             assistant_hours=1.5,
         )
@@ -158,8 +156,8 @@ class TestDialogueCheckin:
             "record_date": datetime.date.today().isoformat(),
             "content": "阅读 epoll 文档",
             "duration_hours": 1.0,
-            "stuck_point": "无",
-            "status_green": "无",
+            "blocker": "无",
+            "evidence": [],
         }
 
         checkin = DialogueCheckin(answers=answers, assistant_hours=1.5)
@@ -179,9 +177,7 @@ class TestDialogueCheckin:
         assert len(records) == 1
         assert records[0]["content"] == "用 gdb 定位 heap buffer overflow"
 
-    def test_backfill_keeps_the_explicit_date_and_syncs_that_record(self, monkeypatch):
-        sync_calls = []
-        monkeypatch.setattr(storage, "_sync_status_md", sync_calls.append)
+    def test_backfill_keeps_the_explicit_date(self):
         checkin = _complete_study(record_date="2026-07-01")
 
         checkin.save(confirmed=True)
@@ -189,8 +185,6 @@ class TestDialogueCheckin:
         record = storage.load_all()[0]
         assert record["date"] == "2026-07-01"
         assert record["weekday"] == "周三"
-        assert len(sync_calls) == 1
-        assert sync_calls[0]["date"] == "2026-07-01"
 
     def test_backfill_does_not_ask_about_today_assistant_time(self):
         checkin = _complete_study(
@@ -203,8 +197,7 @@ class TestDialogueCheckin:
         ]
         assert checkin.review()["ready"] is True
 
-    def test_review_warns_that_a_same_day_record_will_be_added(self, monkeypatch):
-        monkeypatch.setattr(storage, "_sync_status_md", lambda record: None)
+    def test_review_warns_that_a_same_day_record_will_be_added(self):
         storage.add_record({"type": "rest", "rest_reason": "已有记录"})
 
         review = _complete_study().review()
@@ -234,12 +227,12 @@ class TestDialogueCli:
         assert "record_date" not in keys
         assert "content" in keys
         assert "duration_hours" in keys
-        assert "stuck_point" in keys
-        assert "status_green" in keys
+        assert "blocker" in keys
+        assert "evidence" in keys
         assert "assistant_time_relation" in keys
         assert "v7_task_ref" in keys
         assert "estimate_minutes" in keys
-        assert "must_status" in keys
+        assert "outcome" in keys
         assert "variance_reason" in keys
         assert "task_mode" in keys
         assert "support_level" in keys
@@ -248,8 +241,8 @@ class TestDialogueCli:
     def test_terminal_parser_handles_calibration_values(self):
         assert _parse_checkin_terminal_value("estimate_minutes", "90分钟") == 90
         assert _parse_checkin_terminal_value("estimate_minutes", "事后估算") is None
-        assert _parse_checkin_terminal_value("must_status", "部分完成") == "partial"
-        assert _parse_checkin_terminal_value("must_status", "无") is None
+        assert _parse_checkin_terminal_value("outcome", "部分完成") == "partial"
+        assert _parse_checkin_terminal_value("outcome", "无") is None
 
     def test_interactive_command_saves_only_after_the_exact_confirmation(
         self, monkeypatch, capsys

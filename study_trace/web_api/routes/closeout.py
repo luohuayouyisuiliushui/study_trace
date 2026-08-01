@@ -60,7 +60,7 @@ def confirm_draft(
 ) -> JSONResponse:
     result = closeout_service.confirm_current_closeout(
         draft_id,
-        body.model_dump(),
+        body.model_dump(exclude_unset=True),
         expected_version=if_match,
     )
     response = JSONResponse(

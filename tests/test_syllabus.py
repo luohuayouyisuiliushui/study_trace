@@ -1,7 +1,6 @@
 """测试 study_trace.syllabus 模块"""
-import json
 import datetime
-from pathlib import Path
+import copy
 from unittest.mock import patch
 
 import pytest
@@ -25,9 +24,9 @@ SAMPLE_PLAN = {
             "level": 1,
             "parentId": None,
             "order": 0,
-            "detail": "# Socket 内容...",
-            "done": True,
-            "timeSpent": 3155,
+            "detailAvailable": True,
+            "studied": True,
+            "timeSpentSeconds": 3155,
             "lastAccessed": 1783312348102,
             "weakPoints": [],
             "prerequisites": [],
@@ -36,10 +35,9 @@ SAMPLE_PLAN = {
                 {"date": "2026-07-10", "seconds": 2000},
                 {"date": "2026-07-11", "seconds": 1155},
             ],
-            "exercises": [
-                {"id": "ex1", "userAnswer": "A", "correct": True},
-                {"id": "ex2", "userAnswer": "B", "correct": False},
-            ],
+            "answeredExercises": 2,
+            "correctExercises": 1,
+            "incorrectExercises": 1,
         },
         {
             "id": "topic-002",
@@ -48,15 +46,17 @@ SAMPLE_PLAN = {
             "level": 2,
             "parentId": "topic-001",
             "order": 1,
-            "detail": None,
-            "done": False,
-            "timeSpent": 0,
+            "detailAvailable": False,
+            "studied": False,
+            "timeSpentSeconds": 0,
             "lastAccessed": None,
             "weakPoints": [],
             "prerequisites": [],
             "relatedTopics": [],
             "timeLog": [],
-            "exercises": [],
+            "answeredExercises": 0,
+            "correctExercises": 0,
+            "incorrectExercises": 0,
         },
         {
             "id": "topic-003",
@@ -65,18 +65,22 @@ SAMPLE_PLAN = {
             "level": 2,
             "parentId": "topic-001",
             "order": 2,
-            "detail": None,
-            "done": False,
-            "timeSpent": 0,
+            "detailAvailable": False,
+            "studied": False,
+            "timeSpentSeconds": 0,
             "lastAccessed": None,
             "weakPoints": ["waitpid 不熟"],
             "prerequisites": [],
             "relatedTopics": [],
             "timeLog": [],
-            "exercises": [],
+            "answeredExercises": 0,
+            "correctExercises": 0,
+            "incorrectExercises": 0,
         },
     ],
-    "history": [],
+    "answeredExercises": 2,
+    "correctExercises": 1,
+    "incorrectExercises": 1,
 }
 
 SAMPLE_PLAN_EMPTY = {
@@ -97,29 +101,47 @@ SAMPLE_PLAN2 = {
     "name": "嵌入式迁移：PC→ARM知识体系",
     "topics": [
         {"id": "t2-1", "title": "交叉编译基础", "level": 1, "parentId": None,
-         "done": False, "weakPoints": [], "timeSpent": 0},
+         "studied": False, "weakPoints": [], "timeSpentSeconds": 0},
         {"id": "t2-2", "title": "Buildroot", "level": 2, "parentId": "t2-1",
-         "done": False, "weakPoints": [], "timeSpent": 0},
+         "studied": False, "weakPoints": [], "timeSpentSeconds": 0},
     ],
+    "answeredExercises": 0,
+    "correctExercises": 0,
+    "incorrectExercises": 0,
 }
 
 
 # ── fixture ────────────────────────────────────────────
 
 @pytest.fixture
-def temp_plans_dir(tmp_path: Path):
-    """用临时目录替代 syllabus.ASSISTANT_PLANS_DIR"""
-    old_dir = syllabus.ASSISTANT_PLANS_DIR
-    syllabus.ASSISTANT_PLANS_DIR = tmp_path
+def temp_plans_dir(monkeypatch):
+    """用内存中的 integration API 替代 study-assistant Server。"""
+    plans = {}
+
+    def request(method, path, payload=None):
+        if method == "GET" and path == "/study-trace/plans":
+            return {
+                "contractVersion": syllabus.STUDY_TRACE_THEORY_CONTRACT_VERSION,
+                "plans": [copy.deepcopy(plan) for plan in plans.values()],
+            }
+        if method == "GET" and path.startswith("/study-trace/plans/"):
+            plan_id = path.rsplit("/", 1)[-1]
+            if plan_id not in plans:
+                raise syllabus.AssistantWriteError("missing", status_code=404)
+            return {
+                "contractVersion": syllabus.STUDY_TRACE_THEORY_CONTRACT_VERSION,
+                "plan": copy.deepcopy(plans[plan_id]),
+            }
+        return {}
+
+    monkeypatch.setattr(syllabus, "_request_assistant_json", request)
     syllabus.clear_plans_cache()
-    yield tmp_path
-    syllabus.ASSISTANT_PLANS_DIR = old_dir
+    yield plans
     syllabus.clear_plans_cache()
 
 
-def _write_plan(dir_path: Path, plan: dict):
-    f = dir_path / f"{plan['id']}.json"
-    f.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+def _write_plan(plans: dict, plan: dict):
+    plans[plan["id"]] = copy.deepcopy(plan)
 
 
 # ── _is_real_plan ─────────────────────────────────────
@@ -142,11 +164,14 @@ class TestIsRealPlan:
 # ── load_all_plans ─────────────────────────────────────
 
 class TestLoadAllPlans:
-    def test_dir_not_exists(self):
-        with patch.object(syllabus, "ASSISTANT_PLANS_DIR", Path("/nonexistent/path")):
-            syllabus.clear_plans_cache()
-            assert syllabus.load_all_plans() == []
-            syllabus.clear_plans_cache()
+    def test_server_unavailable_degrades_to_empty(self, monkeypatch):
+        monkeypatch.setattr(
+            syllabus,
+            "_request_assistant_json",
+            lambda *args, **kwargs: (_ for _ in ()).throw(syllabus.AssistantWriteError("offline")),
+        )
+        syllabus.clear_plans_cache()
+        assert syllabus.load_all_plans() == []
 
     def test_loads_real_plans_only(self, temp_plans_dir):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
@@ -158,18 +183,33 @@ class TestLoadAllPlans:
         assert "阶段2：Linux 网络编程核心" in names
         assert "Engine-test-plan" not in {p["name"] for p in plans}
 
-    def test_ignores_bak_files(self, temp_plans_dir):
+    def test_uses_process_cache(self, temp_plans_dir):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        bak = temp_plans_dir / f"{SAMPLE_PLAN['id']}.json.bak"
-        bak.write_text("{}", encoding="utf-8")
-        plans = syllabus.load_all_plans()
-        assert len(plans) == 1
+        assert len(syllabus.load_all_plans()) == 1
+        temp_plans_dir.clear()
+        assert len(syllabus.load_all_plans()) == 1
 
-    def test_handles_corrupted_json(self, temp_plans_dir):
-        f = temp_plans_dir / "bad.json"
-        f.write_text("{corrupted}", encoding="utf-8")
-        plans = syllabus.load_all_plans()  # should not raise
-        assert plans == []
+    def test_handles_invalid_payload(self, monkeypatch):
+        monkeypatch.setattr(
+            syllabus,
+            "_request_assistant_json",
+            lambda *args: {"contractVersion": syllabus.STUDY_TRACE_THEORY_CONTRACT_VERSION, "plans": "bad"},
+        )
+        syllabus.clear_plans_cache()
+        assert syllabus.load_all_plans() == []
+
+    @pytest.mark.parametrize("version", [None, "study-trace-theory-v0"])
+    def test_rejects_missing_or_unknown_contract_before_consuming_plans(self, version, monkeypatch):
+        normalized = []
+        monkeypatch.setattr(syllabus, "_normalize_plan", lambda plan: normalized.append(plan) or plan)
+        payload = {"plans": [SAMPLE_PLAN]}
+        if version is not None:
+            payload["contractVersion"] = version
+
+        with pytest.raises(syllabus.AssistantWriteError, match="合同版本"):
+            syllabus._plans_from_payload(payload)
+
+        assert normalized == []
 
 
 # ── load_plan ──────────────────────────────────────────
@@ -183,6 +223,27 @@ class TestLoadPlan:
 
     def test_not_found(self, temp_plans_dir):
         assert syllabus.load_plan("nonexistent") is None
+
+    def test_rejects_missing_contract_before_consuming_plan(self, monkeypatch):
+        normalized = []
+        monkeypatch.setattr(syllabus, "_normalize_plan", lambda plan: normalized.append(plan) or plan)
+
+        with pytest.raises(syllabus.AssistantWriteError, match="合同版本"):
+            syllabus._plan_from_payload({"plan": SAMPLE_PLAN})
+
+        assert normalized == []
+
+
+class TestVerifyTheoryReferences:
+    def test_reports_missing_topic_ids_without_title_fallback(self):
+        catalog = {
+            "tasks": [{
+                "theory": [{"topic_id": "required-id", "title": "同名主题"}],
+            }],
+        }
+        plan = {"topics": [{"id": "different-id", "title": "同名主题"}]}
+
+        assert syllabus.verify_theory_references(catalog, plan) == ["required-id"]
 
 
 # ── _make_keywords ─────────────────────────────────────
@@ -247,13 +308,13 @@ class TestGetPlanSummary:
     def test_counts_correctly(self):
         summary = syllabus.get_plan_summary(SAMPLE_PLAN)
         assert summary["total_topics"] == 3
-        assert summary["done_topics"] == 1
-        assert summary["progress_pct"] == pytest.approx(33.3, 0.1)
+        assert summary["studied_topics"] == 1
+        assert summary["study_progress_pct"] == pytest.approx(33.3, 0.1)
 
     def test_empty_plan(self):
         summary = syllabus.get_plan_summary(SAMPLE_PLAN_EMPTY)
         assert summary["total_topics"] == 0
-        assert summary["progress_pct"] == 0
+        assert summary["study_progress_pct"] == 0
 
 
 # ── mark_topic_done ────────────────────────────────────
@@ -262,6 +323,7 @@ class TestMarkTopicDone:
     def test_marks_done_through_server_api(self, temp_plans_dir, monkeypatch):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
         calls = []
+        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
         monkeypatch.setattr(
             syllabus,
             "_request_assistant_json",
@@ -269,8 +331,7 @@ class TestMarkTopicDone:
         )
         result = syllabus.mark_topic_done("plan-001", "topic-002")
         assert result is True
-        assert calls == [("PUT", "/plans/plan-001/topics/topic-002", {"done": True})]
-        assert syllabus.load_plan("plan-001")["topics"][1]["done"] is False
+        assert calls == [("PUT", "/learn/plans/plan-001/topics/topic-002", {"done": True})]
 
     def test_already_done(self, temp_plans_dir):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
@@ -289,6 +350,7 @@ class TestAddWeakPoint:
     def test_adds_point_through_server_api(self, temp_plans_dir, monkeypatch):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
         calls = []
+        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"weakPoints": []})
         monkeypatch.setattr(
             syllabus,
             "_request_assistant_json",
@@ -298,10 +360,9 @@ class TestAddWeakPoint:
         assert result is True
         assert calls == [(
             "POST",
-            "/plans/plan-001/topics/topic-002/weak-points",
+            "/learn/plans/plan-001/topics/topic-002/weak-points",
             {"point": "fork 不熟"},
         )]
-        assert syllabus.load_plan("plan-001")["topics"][1]["weakPoints"] == []
 
     def test_duplicate_not_added(self, temp_plans_dir):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
@@ -313,6 +374,17 @@ class TestAddWeakPoint:
         result = syllabus.add_weak_point("plan-001", "topic-002", "")
         assert result is False
 
+    def test_surfaces_server_not_found_for_an_existing_local_topic(self, temp_plans_dir, monkeypatch):
+        _write_plan(temp_plans_dir, SAMPLE_PLAN)
+        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"weakPoints": []})
+
+        def not_found(*_args, **_kwargs):
+            raise syllabus.AssistantWriteError("missing on server", status_code=404)
+
+        monkeypatch.setattr(syllabus, "_request_assistant_json", not_found)
+        with pytest.raises(syllabus.AssistantWriteError, match="missing on server"):
+            syllabus.add_weak_point("plan-001", "topic-002", "fork 不熟")
+
 
 # ── update_time_spent ──────────────────────────────────
 
@@ -320,6 +392,7 @@ class TestUpdateTimeSpent:
     def test_adds_time_through_server_api(self, temp_plans_dir, monkeypatch):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
         calls = []
+        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
         monkeypatch.setattr(
             syllabus,
             "_request_assistant_json",
@@ -329,10 +402,9 @@ class TestUpdateTimeSpent:
         assert result is True
         assert calls == [(
             "POST",
-            "/plans/plan-001/topics/topic-002/time",
+            "/learn/plans/plan-001/topics/topic-002/time",
             {"seconds": 3600},
         )]
-        assert syllabus.load_plan("plan-001")["topics"][1]["timeSpent"] == 0
 
     def test_zero_time(self, temp_plans_dir):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
@@ -341,6 +413,7 @@ class TestUpdateTimeSpent:
 
     def test_server_unavailable_is_not_reported_as_success(self, temp_plans_dir, monkeypatch):
         _write_plan(temp_plans_dir, SAMPLE_PLAN)
+        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
         monkeypatch.setattr(
             syllabus,
             "_request_assistant_json",
@@ -371,7 +444,7 @@ class TestFormatSyllabus:
             "plan_id": "plan-001",
             "topic_id": "topic-002",
             "topic_title": "多进程并发模型",
-            "topic_done": False,
+            "topic_studied": False,
         }
         output = syllabus.format_syllabus([SAMPLE_PLAN], matched=matched)
         assert "当前" in output
@@ -383,7 +456,7 @@ class TestFormatSyllabus:
 
     def test_shows_time_per_topic(self):
         output = syllabus.format_syllabus([SAMPLE_PLAN])
-        assert "[52min]" in output  # topic-001 timeSpent=3155s ≈ 52min
+        assert "[52min]" in output  # topic-001 timeSpentSeconds=3155s ≈ 52min
 
     def test_shows_exercise_stats(self):
         output = syllabus.format_syllabus([SAMPLE_PLAN])
@@ -449,7 +522,7 @@ class TestGetPlanSummaryPhases:
         assert len(pp) == 1
         assert pp[0]["phase_name"] == "基础篇"
         assert pp[0]["total"] == 3
-        assert pp[0]["done"] == 1
+        assert pp[0]["studied"] == 1
         assert pp[0]["pct"] == pytest.approx(33.3, 0.1)
 
     def test_total_hours(self):
@@ -469,20 +542,17 @@ class TestGetExerciseStats:
     def test_counts_across_plans(self, temp_plans_dir):
         plan1 = {
             "id": "p1", "name": "Plan A",
-            "topics": [
-                {"id": "t1", "exercises": [
-                    {"userAnswer": "A", "correct": True},
-                    {"userAnswer": "B", "correct": False},
-                ]},
-            ],
+            "topics": [{"id": "t1"}],
+            "answeredExercises": 2,
+            "correctExercises": 1,
+            "incorrectExercises": 1,
         }
         plan2 = {
             "id": "p2", "name": "Plan B",
-            "topics": [
-                {"id": "t2", "exercises": [
-                    {"userAnswer": "C", "correct": True},
-                ]},
-            ],
+            "topics": [{"id": "t2"}],
+            "answeredExercises": 1,
+            "correctExercises": 1,
+            "incorrectExercises": 0,
         }
         _write_plan(temp_plans_dir, plan1)
         _write_plan(temp_plans_dir, plan2)
@@ -494,7 +564,10 @@ class TestGetExerciseStats:
         assert "Plan B" in result["by_plan"]
 
     def test_no_exercises(self, temp_plans_dir):
-        plan = {"id": "p1", "name": "Empty", "topics": [{"id": "t1", "exercises": []}]}
+        plan = {
+            "id": "p1", "name": "Empty", "topics": [{"id": "t1"}],
+            "answeredExercises": 0, "correctExercises": 0, "incorrectExercises": 0,
+        }
         _write_plan(temp_plans_dir, plan)
         result = syllabus.get_exercise_stats()
         assert result["total"] == 0
@@ -508,11 +581,11 @@ class TestGetTimeLogStats:
         plan = {
             "id": "p1", "name": "Test",
             "topics": [
-                {"id": "t1", "title": "A", "timeSpent": 100, "timeLog": [
+                {"id": "t1", "title": "A", "timeSpentSeconds": 100, "timeLog": [
                     {"date": "2026-07-10", "seconds": 60},
                     {"date": "2026-07-11", "seconds": 40},
                 ]},
-                {"id": "t2", "title": "B", "timeSpent": 200, "timeLog": [
+                {"id": "t2", "title": "B", "timeSpentSeconds": 200, "timeLog": [
                     {"date": "2026-07-11", "seconds": 200},
                 ]},
             ],

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
 import TimerBar from "../../app/TimerBar";
+import { PageHeader } from "../shared/WorkspaceUI";
 import CloseoutPanel from "./CloseoutPanel";
 import EvidenceEditor from "./EvidenceEditor";
 import ExecutionCard from "./ExecutionCard";
@@ -27,10 +28,12 @@ function stopAtReached(stopAt, now) {
 
 function timerForCard(timer, card) {
   const last = timer?.last_session;
+  if (timer?.state !== "idle" || last?.state !== "stopped" || !card) return timer;
+  if (last.action_id && card.action_id) {
+    return last.action_id === card.action_id ? last : timer;
+  }
   if (
-    timer?.state === "idle"
-    && last?.state === "stopped"
-    && last.task_id === card?.id
+    last.task_id === card?.id
     && last.checkpoint_id === card?.current_checkpoint?.id
   ) {
     return last;
@@ -98,7 +101,13 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
   const refreshPlan = useCallback(async ({ refreshCheckpoint = true } = {}) => {
     const response = await client.request("/api/v1/daily-plan");
     setPlanResource(response);
-    if (refreshCheckpoint && response.data?.state === "ready" && response.data.cards?.length) {
+    if (
+      refreshCheckpoint
+      && response.data?.state === "ready"
+      && response.data.cards?.length
+      && response.data.cards[0]?.kind !== "review"
+      && response.data.cards[0]?.kind !== "reinforcement"
+    ) {
       await loadCheckpointResources();
     }
     return response;
@@ -119,7 +128,11 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
           data: timerForCard(timerResponse.data, planResponse.data?.cards?.[0]),
           syncedAt: Date.now(),
         });
-        if (planResponse.data?.state === "ready" && planResponse.data.cards?.length) {
+        if (
+          planResponse.data?.state === "ready"
+          && planResponse.data.cards?.length
+          && !["review", "reinforcement"].includes(planResponse.data.cards[0]?.kind)
+        ) {
           await loadCheckpointResources();
           await recoverDraft(draftIdFromLocation());
         }
@@ -274,11 +287,13 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
   };
 
   const card = planResource?.data?.cards?.[0] || null;
+  const showsCloseout = card && !["review", "reinforcement"].includes(card.kind);
   const stopAt = planResource?.data?.inputs?.stop_at;
   const timerProps = {
     state: timerResource.data?.state || "idle",
     elapsed: elapsedLabel(timerResource.data, timerResource.syncedAt, now),
     busy,
+    startDisabled: Boolean(card?.new_action_blocked) || stopAtReached(stopAt, new Date(now)),
     onAction: timerAction,
   };
 
@@ -294,13 +309,11 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
   return (
     <>
       <section className="workspace-view today-workspace">
-        <header className="today-header">
-          <div>
-            <p className="eyebrow">{planResource?.data?.date || "今日"}</p>
-            <h1>今日执行</h1>
-          </div>
-          {stopAt ? <span className="stop-at-label">停止扩展 {stopAt}</span> : null}
-        </header>
+        <PageHeader
+          eyebrow={planResource?.data?.date || "今日"}
+          title="今日执行"
+          actions={stopAt ? <span className="stop-at-label">停止扩展 {stopAt}</span> : null}
+        />
 
         {error ? (
           <div className="inline-alert page-alert" role="alert">
@@ -322,7 +335,7 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
         {(planResource?.data?.warnings || []).map((warning) => <p className="warning-row" key={warning}>{warning}</p>)}
 
         {card ? (
-          <div className="today-columns">
+          <div className={`today-columns${showsCloseout ? "" : " today-columns-single"}`}>
             <ExecutionCard
               card={card}
               onOpenTheory={(topicId) => openLocalAction("theory", topicId)}
@@ -331,28 +344,30 @@ export default function TodayPage({ client = api, conflictToken = 0 }) {
               actionBusy={busy}
               actionMessage={localActionMessage}
             />
-            <div className="today-tools">
-              <EvidenceEditor
-                evidence={evidenceResource?.data}
-                verification={verification}
-                onSave={saveEvidence}
-                onVerify={verifyEvidence}
-                busy={busy}
-              />
-              <CloseoutPanel
-                draft={draftResource?.data?.draft || null}
-                receipt={receipt}
-                staleDraft={staleDraft}
-                onPrepare={prepareCloseout}
-                onConfirm={confirmCloseout}
-                onDiscard={discardCloseout}
-                busy={busy}
-              />
-            </div>
+            {showsCloseout ? (
+              <div className="today-tools">
+                <EvidenceEditor
+                  evidence={evidenceResource?.data}
+                  verification={verification}
+                  onSave={saveEvidence}
+                  onVerify={verifyEvidence}
+                  busy={busy}
+                />
+                <CloseoutPanel
+                  draft={draftResource?.data?.draft || null}
+                  receipt={receipt}
+                  staleDraft={staleDraft}
+                  onPrepare={prepareCloseout}
+                  onConfirm={confirmCloseout}
+                  onDiscard={discardCloseout}
+                  busy={busy}
+                />
+              </div>
+            ) : null}
           </div>
         ) : (
-          <div className="empty-region" role="status" aria-label={planResource?.data?.message || "当前没有可执行检查点"}>
-            {planResource?.data?.message || "当前没有可执行检查点"}
+          <div className="empty-region" role="status" aria-label={planResource?.data?.message || "当前没有可执行动作"}>
+            {planResource?.data?.message || "当前没有可执行动作"}
           </div>
         )}
       </section>

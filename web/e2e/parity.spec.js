@@ -18,7 +18,7 @@ test("covers every Web navigation area and ordinary record/report workflows", as
 
   await page.getByRole("link", { name: "计划与复习" }).click();
   await expect(page.getByRole("heading", { name: "计划与复习" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "1 / 7 / 30 复习队列" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "自适应复习队列" })).toBeVisible();
 
   await page.getByRole("link", { name: "工具" }).click();
   await expect(page.getByRole("heading", { name: "工具" })).toBeVisible();

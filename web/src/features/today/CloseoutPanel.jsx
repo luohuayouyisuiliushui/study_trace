@@ -9,6 +9,11 @@ const EMPTY_FORM = {
   supportLevel: "",
   theoryGatePassed: false,
   theoryNotes: "",
+  nextAction: "",
+  prediction: "",
+  observation: "",
+  conclusion: "",
+  generativeHelpUsed: false,
 };
 
 
@@ -37,19 +42,25 @@ export default function CloseoutPanel({
       supportLevel: draft.support_level || "",
       theoryGatePassed: draft.theory_gate_passed === true,
       theoryNotes: draft.theory_notes || "",
+      nextAction: draft.next_action || "",
+      prediction: draft.prediction || "",
+      observation: draft.observation || "",
+      conclusion: draft.conclusion || "",
+      generativeHelpUsed: draft.generative_help_used === true,
     });
     setConfirmed(false);
   }, [draft]);
 
   const update = (field, value) => setForm((current) => ({ ...current, [field]: value }));
   const joplinWarning = receipt?.joplin && !["appended", "not_requested"].includes(receipt.joplin.state);
+  const capability = draft?.schema_version === 2;
 
   return (
     <section className="tool-panel closeout-panel" aria-labelledby="closeout-title">
       <div className="panel-heading">
         <div>
           <p className="eyebrow">人工审阅后写入</p>
-          <h2 id="closeout-title">检查点收尾</h2>
+          <h2 id="closeout-title">当前动作收尾</h2>
         </div>
       </div>
 
@@ -82,7 +93,22 @@ export default function CloseoutPanel({
       ) : (
         <form className="closeout-form" onSubmit={(event) => {
           event.preventDefault();
-          onConfirm?.({ ...form, confirmed: true, supportLevel: form.supportLevel || null });
+          const common = {
+            confirmed: true,
+            outcomeSummary: form.outcomeSummary,
+            blocker: form.blocker,
+            supportLevel: form.supportLevel || null,
+            theoryGatePassed: form.theoryGatePassed,
+            theoryNotes: form.theoryNotes,
+          };
+          onConfirm?.(capability ? {
+            ...common,
+            nextAction: form.nextAction,
+            prediction: form.prediction,
+            observation: form.observation,
+            conclusion: form.conclusion,
+            generativeHelpUsed: form.generativeHelpUsed,
+          } : { ...common, outcome: form.outcome });
         }}>
           {(draft.warnings || []).map((warning) => <div className="inline-alert" role="alert" key={warning}>{warning}</div>)}
           {(draft.questions || []).length ? (
@@ -92,14 +118,16 @@ export default function CloseoutPanel({
           ) : null}
 
           <div className="form-grid">
-            <label>结果
-              <select value={form.outcome} onChange={(event) => update("outcome", event.target.value)}>
-                <option value="partial">partial</option>
-                <option value="done">done</option>
-                <option value="deferred">deferred</option>
-                <option value="blocked">blocked</option>
-              </select>
-            </label>
+            {!capability ? (
+              <label>结果
+                <select value={form.outcome} onChange={(event) => update("outcome", event.target.value)}>
+                  <option value="partial">partial</option>
+                  <option value="done">done</option>
+                  <option value="deferred">deferred</option>
+                  <option value="blocked">blocked</option>
+                </select>
+              </label>
+            ) : null}
             <label>支持层级
               <select value={form.supportLevel} onChange={(event) => update("supportLevel", event.target.value)}>
                 <option value="">未选择</option>
@@ -122,6 +150,26 @@ export default function CloseoutPanel({
           <label>理论备注
             <textarea value={form.theoryNotes} onChange={(event) => update("theoryNotes", event.target.value)} />
           </label>
+          {capability ? (
+            <>
+              <label>运行前预测
+                <textarea value={form.prediction} onChange={(event) => update("prediction", event.target.value)} />
+              </label>
+              <label>实际观察
+                <textarea value={form.observation} onChange={(event) => update("observation", event.target.value)} />
+              </label>
+              <label>最终结论
+                <textarea value={form.conclusion} onChange={(event) => update("conclusion", event.target.value)} />
+              </label>
+              <label>下一动作
+                <textarea value={form.nextAction} onChange={(event) => update("nextAction", event.target.value)} />
+              </label>
+              <label className="check-row">
+                <input type="checkbox" checked={form.generativeHelpUsed} onChange={(event) => update("generativeHelpUsed", event.target.checked)} />
+                最终尝试使用了生成式帮助
+              </label>
+            </>
+          ) : null}
           <label className="check-row explicit-confirmation">
             <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
             我已审阅并确认写入主记录

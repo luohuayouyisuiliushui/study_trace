@@ -6,18 +6,14 @@ sys.path.insert(0, ".")
 sys.stdout.reconfigure(encoding="utf-8")
 from pathlib import Path
 from study_trace import storage
-from study_trace.analyze import (get_status, get_report, summarize_records,
+from study_trace.analyze import (get_overview, get_report, summarize_records,
                                    get_detailed_analysis, set_summary_file)
 from study_trace.profile import calculate_completeness
+from tools.smoke_learning_loop import run_smoke
 
 _temp_root = tempfile.TemporaryDirectory(prefix="study_trace_raw_integration_")
 tmp = Path(_temp_root.name).resolve()
 print(f"TEST_TEMP_ROOT={tmp}")
-
-# add_record() also synchronizes STATUS.md. Keep that external write inside the
-# owned temp root just like the primary data and generated summary.
-os.environ["STATUS_MD_PATH"] = str(tmp / "STATUS.md")
-
 
 def _cleanup_owned_temp_root():
     """Clean only the temporary root this script created and report the result."""
@@ -51,8 +47,8 @@ print("\n=== 1. 空系统全流程 ===")
 records = storage.load_all()
 check("空记录加载", records == [])
 
-status = get_status(records)
-check("空系统 status", status["total_records"] == 0)
+overview = get_overview(records)
+check("空系统 overview", overview["total_records"] == 0)
 
 report = get_report(records)
 check("空系统 report 生成", "# 📊" in report)
@@ -72,7 +68,6 @@ storage.add_record({
     "type": "study", "duration_hours": 2.5, "blocks": [1, 2],
     "content": "epoll 学习", "category": "理论 | 编码",
     "stuck_point": "ET/LT 模式区别", "next_start": "继续epoll",
-    "status": "一般",
     "mastery": 3, "material_type": ["教材/文档", "编码练习"],
     "action_type": ["阅读", "跟敲代码"],
     "sleep_hours": 7.0, "exercise_correct": 6, "exercise_total": 8,
@@ -88,7 +83,7 @@ check("记录+2", len(records) == 2)
 # 学习记录 - 最低字段
 storage.add_record({
     "type": "study", "duration_hours": None, "blocks": [],
-    "content": "", "category": "", "stuck_point": "", "status": "",
+    "content": "", "category": "", "stuck_point": "",
 })
 records = storage.load_all()
 check("记录+3（极简）", len(records) == 3)
@@ -157,6 +152,24 @@ saved = storage.load_all()
 check("数据持久化: 共4条记录", len(saved) == 4)
 check("类型正确: study", sum(1 for r in saved if r["type"] == "study") == 3)
 check("类型正确: rest", sum(1 for r in saved if r["type"] == "rest") == 1)
+
+# ──── 9. 阶段二任务能力试点闭环 ────
+print("\n=== 9. 隔离任务能力试点 ===")
+pilot = run_smoke(tmp / "pilot", today="2026-08-01")
+check("canonical schema v5", pilot["canonical_schema_version"] == 5)
+check("runtime schema v4", pilot["runtime_schema_version"] == 4)
+check("目录投影哈希匹配", pilot["projection_hash_matches"] is True)
+check(
+    "T0-01 capability action",
+    pilot["initial_action_id"] == "task:phase2-t0-01:r2:capability-gate",
+)
+check("v2 确认记录", pilot["record"]["authority"] == "confirmed_closeout_v2")
+check("T0-02 回到 legacy", pilot["next_execution_model"] == "checkpoint-closure-v1")
+check("次日两维复习", set(pilot["review_dimensions"]) == {"theory", "practice"})
+check(
+    "smoke 后恢复隔离数据目录",
+    storage.get_data_dir().resolve() == (tmp / "data").resolve(),
+)
 
 print(f"\n{'='*40}")
 print(f"通过: {passed}, 失败: {failed}, 总计: {passed+failed}")

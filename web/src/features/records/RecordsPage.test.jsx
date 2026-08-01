@@ -61,6 +61,26 @@ it("saves ordinary records without phase-two authority and exposes append-only h
 });
 
 
+it("presents localized record summaries and correction tools in the context column", async () => {
+  const client = makeClient({
+    outcome: "partial",
+    duration_hours: 1.5,
+    support_level: "查文档",
+  });
+  const user = userEvent.setup();
+  render(<RecordsPage client={client} />);
+
+  expect(await screen.findByText("部分完成", { selector: ".status-badge" })).toHaveAttribute("data-tone", "warning");
+  expect(screen.getAllByText(/record-1/)[0]).toBeVisible();
+  expect(screen.getByText("partial")).not.toBeVisible();
+
+  const context = screen.getByRole("region", { name: "记录历史" }).closest(".records-context");
+  expect(context).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "纠正 record-1" }));
+  expect(context).toContainElement(screen.getByRole("heading", { name: "追加更正" }));
+});
+
+
 it("runs guided checkin questions and saves only its reviewed draft", async () => {
   const client = makeClient();
   const user = userEvent.setup();

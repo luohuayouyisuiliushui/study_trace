@@ -32,9 +32,10 @@ def temp_data(tmp_path: Path):
 
 def _make_record(date: str, **overrides) -> dict:
     r = {
-        "type": "study", "duration_hours": 2.0, "blocks": [1, 2],
+        "type": "study", "duration_hours": 2.0,
+        "duration_source": "study_trace_timer", "blocks": [1, 2],
         "content": f"学习 {date}", "category": "编码",
-        "stuck_point": "无", "next_start": "", "status": "一般",
+        "stuck_point": "无", "next_start": "",
         "rest_reason": "", "notes": "",
         "mastery": None, "material_type": None, "action_type": None,
         "sleep_hours": None, "exercise_correct": None, "exercise_total": None,
@@ -155,7 +156,7 @@ class TestGetReport:
         storage.add_record({
             "type": "study", "duration_hours": 2.0, "blocks": [1, 2],
             "content": "测试学习", "category": "理论", "stuck_point": "无",
-            "status": "一般", "mastery": None, "material_type": None,
+            "mastery": None, "material_type": None,
             "action_type": None, "sleep_hours": None,
             "exercise_correct": None, "exercise_total": None,
         })
@@ -245,8 +246,11 @@ class TestGetReport:
 
 class TestGetSyllabus:
     def test_empty_plans(self):
-        # ASSISTANT_PLANS_DIR 不存在时
-        with patch("study_trace.syllabus.ASSISTANT_PLANS_DIR", Path("/nonexistent")):
+        # study-assistant Server 不可用时降级为空理论数据。
+        with patch(
+            "study_trace.syllabus._request_assistant_json",
+            side_effect=syllabus_mod.AssistantWriteError("offline"),
+        ):
             syllabus_mod.clear_plans_cache()
             result = analyze.get_syllabus()
             assert "未找到学习计划" in result["syllabus_text"]
@@ -275,27 +279,27 @@ class TestGetSyllabusLine:
         assert "1/2" in line
 
 
-# ── get_status 增强 ───────────────────────────────────
+# ── get_overview 增强 ─────────────────────────────────
 
 class TestGetStatusEnhanced:
     def test_no_records(self):
-        status = analyze.get_status([])
-        assert status["total_records"] == 0
-        assert status["latest"] is None
+        overview = analyze.get_overview([])
+        assert overview["total_records"] == 0
+        assert overview["latest"] is None
 
     def test_with_new_fields(self, temp_data):
         storage.add_record({
             "type": "study", "duration_hours": 2.0, "blocks": [1],
             "content": "测试新字段", "category": "编码", "stuck_point": "无",
-            "status": "流畅", "mastery": 4,
+            "mastery": 4,
             "material_type": ["视频教程", "编码练习"],
             "action_type": ["观看", "跟敲代码"],
             "sleep_hours": 7.5,
             "exercise_correct": None, "exercise_total": None,
         })
         records = storage.load_all()
-        status = analyze.get_status(records)
-        latest = status["latest"]
+        overview = analyze.get_overview(records)
+        latest = overview["latest"]
         assert latest["mastery"] == 4
         assert latest["material_type"] == ["视频教程", "编码练习"]
         assert latest["action_type"] == ["观看", "跟敲代码"]
@@ -306,14 +310,14 @@ class TestGetStatusEnhanced:
         storage.add_record({
             "type": "study", "duration_hours": 1.5, "blocks": [1],
             "content": "兼容旧格式", "category": "理论", "stuck_point": "无",
-            "status": "一般", "mastery": 3,
+            "mastery": 3,
             "material_type": "教材/文档",
             "action_type": "阅读",
             "sleep_hours": 8.0,
         })
         records = storage.load_all()
-        status = analyze.get_status(records)
-        latest = status["latest"]
+        overview = analyze.get_overview(records)
+        latest = overview["latest"]
         assert latest["material_type"] == "教材/文档"
         assert latest["action_type"] == "阅读"
 

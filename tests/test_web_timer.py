@@ -107,9 +107,50 @@ def test_timer_start_rejects_browser_supplied_task_authority(monkeypatch):
         response = client.post(
             "/api/v1/timer/start",
             headers={**headers, "If-Match": plan.headers["etag"]},
-            json={"taskId": "phase2-t9-99", "checkpointId": "phase2-t9-99-cp99"},
+            json={
+                "taskId": "phase2-t9-99",
+                "checkpointId": "phase2-t9-99-cp99",
+                "actionId": "task:phase2-t9-99:r99:capability-gate",
+            },
         )
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "request_validation_failed"
     assert "phase2-t9-99" not in response.text
+
+
+def test_timer_api_starts_the_server_derived_capability_action(monkeypatch):
+    from study_trace.application import timer as timer_service
+    from study_trace.web_api.routes import timer as timer_route
+
+    capability = {
+        "state": "ready",
+        "date": "2026-08-01",
+        "cards": [
+            {
+                "id": "phase2-t0-01",
+                "task_id": "phase2-t0-01",
+                "action_id": "task:phase2-t0-01:r2:capability-gate",
+                "execution_model": "task-capability-v1",
+                "focus_step": {"id": "phase2-t0-01-cp04"},
+            }
+        ],
+    }
+    client, settings = _client(monkeypatch)
+    monkeypatch.setattr(timer_route.daily_service, "get_daily_plan", lambda **_kwargs: capability)
+    monkeypatch.setattr(timer_service, "get_daily_plan", lambda **_kwargs: capability)
+
+    with client:
+        headers = _mutation_headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        started = client.post(
+            "/api/v1/timer/start",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={},
+        )
+
+    assert started.status_code == 200
+    assert started.json()["action_id"] == "task:phase2-t0-01:r2:capability-gate"
+    assert started.json()["execution_model"] == "task-capability-v1"
+    assert started.json()["focus_step_id"] == "phase2-t0-01-cp04"
+    assert "checkpoint_id" not in started.json()

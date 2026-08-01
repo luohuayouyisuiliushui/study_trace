@@ -22,6 +22,10 @@ ORDINARY_CHANGE_FIELDS = frozenset({
     "outcome", "outcome_summary", "blocker", "next_checkpoint", "duration_hours",
 })
 CLOSEOUT_CHANGE_FIELDS = frozenset({"outcome_summary", "blocker", "notes"})
+CLOSEOUT_AUTHORITIES = frozenset({
+    storage.CONFIRMED_CLOSEOUT_AUTHORITY,
+    storage.CONFIRMED_TASK_AUTHORITY,
+})
 
 
 class AuditEventError(ValueError):
@@ -90,7 +94,7 @@ def _correction_event(
         raise AuditEventError("修正必须包含至少一个允许字段")
     allowed = (
         CLOSEOUT_CHANGE_FIELDS
-        if base.get("authority") == storage.CONFIRMED_CLOSEOUT_AUTHORITY
+        if base.get("authority") in CLOSEOUT_AUTHORITIES
         else ORDINARY_CHANGE_FIELDS
     )
     keys = set(changes)
@@ -147,7 +151,7 @@ def _revocation_event(
     source: list[dict],
     approved_phases: set[int],
 ) -> dict:
-    if base.get("authority") != storage.CONFIRMED_CLOSEOUT_AUTHORITY:
+    if base.get("authority") not in CLOSEOUT_AUTHORITIES:
         raise AuditEventError("只能撤销已确认的 closeout 记录")
     target_id = str(base["record_id"])
     if any(
@@ -165,6 +169,7 @@ def _revocation_event(
         "authority": REVOCATION_AUTHORITY,
         "record_id": _event_id(),
         "target_record_id": target_id,
+        "target_authority": str(base["authority"]),
         "task_id": str(base.get("task_id") or ""),
         "checkpoint_id": str(base.get("checkpoint_id") or ""),
         "reason": reason.strip(),

@@ -1,5 +1,6 @@
 import { BookOpen, CircleAlert, ExternalLink, FolderOpen, NotebookPen } from "lucide-react";
 
+import { StatusBadge } from "../shared/WorkspaceUI";
 
 function checkpointPractice(checkpoint) {
   const practice = checkpoint?.practice;
@@ -16,25 +17,69 @@ export default function ExecutionCard({
   actionBusy = false,
   actionMessage = "",
 }) {
-  if (!card?.current_checkpoint) return null;
+  if (!card) return null;
+  const capability = card.execution_model === "task-capability-v1" || !card.current_checkpoint;
   const checkpoint = card.current_checkpoint;
   const theory = Array.isArray(card.theory) ? card.theory : [];
+  const actionTitle = capability
+    ? (card.current_action || card.title || "当前动作")
+    : checkpoint.title;
+  const focusStep = card.focus_step || checkpoint;
+  const showRevalidationRecovery = capability
+    && card.entry_policy === "quick-revalidation-v1"
+    && card.theory_state !== "passed";
   return (
-    <section className="execution-card" aria-labelledby="current-checkpoint-title">
+    <section className="execution-card" aria-labelledby="current-action-title">
       <div className="execution-heading">
         <div>
           <p className="eyebrow">{card.title}</p>
-          <h2 id="current-checkpoint-title">{checkpoint.title}</h2>
+          <h2 id="current-action-title">{actionTitle}</h2>
         </div>
-        <span className="checkpoint-position">
-          {card.checkpoint_position || 1} / {card.checkpoint_count || 1}
-        </span>
+        {capability ? (
+          <span className="checkpoint-position">{card.kind === "reinforcement" ? "强化" : card.kind === "review" ? "复习" : "当前动作"}</span>
+        ) : (
+          <span className="checkpoint-position">
+            {card.checkpoint_position || 1} / {card.checkpoint_count || 1}
+          </span>
+        )}
       </div>
 
       <div className="execution-section">
-        <h3>当前实践</h3>
-        <p className="practice-copy">{checkpointPractice(checkpoint)}</p>
+        <h3>{capability ? "动作状态" : "当前实践"}</h3>
+        {capability ? (
+          <div className="action-state-list" aria-label="动作状态">
+            <StatusBadge
+              value={card.theory_state}
+              label={`理论${({ passed: "已通过", not_passed: "未通过" })[card.theory_state] || "未确认"}`}
+            />
+            <StatusBadge
+              value={card.practice_state}
+              label={`实践${({ independent: "独立", supported: "有支持", unverified: "未验证" })[card.practice_state] || "未确认"}`}
+            />
+            <StatusBadge
+              value={card.review_state}
+              label={`复习${({ due: "到期", reinforcement: "强化", none: "无" })[card.review_state] || "未确认"}`}
+            />
+          </div>
+        ) : (
+          <p className="practice-copy">{checkpointPractice(checkpoint)}</p>
+        )}
+        {capability && focusStep ? (
+          <p className="muted-row">动作来源：{focusStep.title || focusStep.id}</p>
+        ) : null}
       </div>
+
+      {showRevalidationRecovery ? (
+        <div className="execution-section revalidation-guidance">
+          <h3>不记得生命周期时</h3>
+          <p>先保留理论“未通过”，不要确认完成。</p>
+          <ol>
+            <li>记录不会的点和纠正结果。</li>
+            <li>打开指定理论材料，针对 create、run、join、reclaim 完整重学。</li>
+            <li>不看笔记重新闭卷口述并独立实践；两项都通过后再收尾。</li>
+          </ol>
+        </div>
+      ) : null}
 
       <div className="execution-section">
         <h3>任务入口</h3>
@@ -74,7 +119,7 @@ export default function ExecutionCard({
             ))}
           </ul>
         ) : (
-          <p className="muted-row"><CircleAlert aria-hidden="true" size={17} />当前检查点没有理论明细</p>
+          <p className="muted-row"><CircleAlert aria-hidden="true" size={17} />当前动作没有理论明细</p>
         )}
       </div>
     </section>

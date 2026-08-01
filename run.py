@@ -1,4 +1,4 @@
-"""学习跟踪系统 — 启动每日问卷"""
+"""学习跟踪系统 - 启动阶段二每日 Dashboard。"""
 import sys
 import os
 
@@ -14,8 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def main():
     try:
-        from study_trace.gui import StudyForm
-        form = StudyForm()
+        from study_trace.dashboard import Dashboard
+        form = Dashboard()
         result = form.show()
         if result:
             print(f"\u2705 \u5df2\u8bb0\u5f55\uff1a{result['date']} ({result['type']})")

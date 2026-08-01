@@ -41,7 +41,7 @@ def _make_record(date: str, **overrides) -> dict:
     r = {
         "type": "study", "duration_hours": 2.0, "blocks": [1],
         "content": "test", "category": "编码", "stuck_point": "无",
-        "next_start": "", "status": "一般", "rest_reason": "", "notes": "",
+        "next_start": "", "rest_reason": "", "notes": "",
         "date": date, "weekday": "周一", "created_at": f"{date} 10:00:00",
     }
     r.update(overrides)
@@ -50,13 +50,12 @@ def _make_record(date: str, **overrides) -> dict:
 
 def test_runtime_paths_follow_test_data_dir(temp_data):
     """数据目录切换时，系统日志和写锁也必须离开真实项目目录。"""
-    from study_trace import gui, profile
+    from study_trace import dashboard, profile
 
     assert storage.LOG_DIR == temp_data / "logs"
     assert storage._SYSTEM_LOG_FILE == temp_data / "logs" / "system.log"
     assert storage._LOCK_FILE == temp_data / "data" / ".write.lock"
     assert profile.PROFILE_STATE_FILE == temp_data / ".reasonix" / "profile-state.json"
-    assert gui._get_lock_file() == temp_data / ".reasonix" / "gui.lock"
 
 
 def test_explicit_profile_state_file_survives_data_dir_change(temp_data, tmp_path, monkeypatch):
@@ -73,7 +72,7 @@ def test_optional_calibration_fields_are_valid(temp_data):
     record = _make_record("2026-07-21",
         v7_task_ref="phase1-week1",
         estimate_minutes=150,
-        must_status="partial",
+        outcome="partial",
         variance_reason="调试比预想久",
     )
     assert storage.validate_record(record) == []
@@ -84,11 +83,11 @@ def test_optional_calibration_fields_are_valid(temp_data):
 def test_invalid_calibration_fields_are_reported():
     issues = storage.validate_record(_make_record("2026-07-21",
         estimate_minutes=-1,
-        must_status="unknown",
+        outcome="unknown",
         v7_task_ref=123,
     ))
     assert any("estimate_minutes" in issue for issue in issues)
-    assert any("must_status" in issue for issue in issues)
+    assert any("outcome" in issue for issue in issues)
     assert any("v7_task_ref" in issue for issue in issues)
 
 
@@ -312,10 +311,7 @@ class TestLoadAll:
         backup.write_text(backup_text, encoding="utf-8")
 
         with pytest.raises(storage.StorageCorruptionError):
-            storage.add_record(
-                {"type": "rest", "rest_reason": "new record"},
-                sync_status=False,
-            )
+            storage.add_record({"type": "rest", "rest_reason": "new record"})
 
         assert storage.DATA_FILE.read_text(encoding="utf-8") == primary_text
         assert backup.read_text(encoding="utf-8") == backup_text
@@ -362,10 +358,7 @@ class TestAddRecord:
 
         def add_rest(reason: str) -> None:
             try:
-                storage.add_record(
-                    {"type": "rest", "rest_reason": reason},
-                    sync_status=False,
-                )
+                storage.add_record({"type": "rest", "rest_reason": reason})
             except BaseException as error:  # pragma: no cover - assertion below reports it
                 errors.append(error)
 
@@ -392,7 +385,7 @@ class TestMarker:
         storage.write_marker()
         assert storage.MARKER_FILE.exists()
         marker = json.loads(storage.MARKER_FILE.read_text(encoding="utf-8"))
-        assert marker["status"] == "pending"
+        assert marker["state"] == "pending"
         assert marker["source"] == "python_app"
 
         storage.clear_marker()
@@ -432,7 +425,6 @@ class TestSaveAll:
             category="编码 | 项目",
             stuck_point="等待子进程回收",
             next_start="补充 SIGCHLD 处理",
-            status="流畅",
             notes="已验证",
         )
 
@@ -446,6 +438,8 @@ class TestSaveAll:
         assert "**今日总学习时长：** 2.5h" in content
         assert "**完成的学习块：** 块② 09:00-10:30 ☑ / 块④ 14:10-15:40 ☑" in content
         assert "**主要学习内容：** latest record" in content
+        assert "**本次结果：**" in content
+        assert "学习状态" not in content
         assert content.index("## 2026-07-20（周一）") < content.index("## 2026-07-19（周日）")
 
     def test_save_all_preserves_preexisting_legacy_daily_log(self, temp_data):
@@ -514,27 +508,57 @@ class TestQueries:
         assert result == []
 
 
-def test_sync_status_md_uses_the_record_date_for_review_and_next_plan(
-    tmp_path, monkeypatch
-):
-    from study_trace.status_md import parse_status_md
-
-    status_path = tmp_path / "STATUS.md"
-    monkeypatch.setenv("STATUS_MD_PATH", str(status_path))
-    storage._sync_status_md(_make_record(
+def test_legacy_field_migration_is_backed_up_and_idempotent(temp_data):
+    legacy = _make_record(
         "2026-07-01",
+        status="流畅",
         status_done="历史记录收尾",
         status_green="历史验证证据",
-        status_must="次日 Must",
-        status_should="次日 Should",
-    ))
+        status_blocked="等待复现",
+        status_next="phase2-t0-01-cp02",
+        must_status="partial",
+    )
+    storage.save_all([legacy])
 
-    entries = parse_status_md(status_path)
-    assert set(entries) == {"2026-07-01", "2026-07-02"}
-    assert entries["2026-07-01"]["done"] == "历史记录收尾"
-    assert entries["2026-07-01"]["green"] == "历史验证证据"
-    assert entries["2026-07-02"]["must"] == "次日 Must"
-    assert entries["2026-07-02"]["should"] == "次日 Should"
+    result = storage.migrate_legacy_fields()
+    migrated = storage.load_all()[0]
+    assert result["changed"] is True
+    assert Path(result["backup"]).is_file()
+    assert migrated["outcome"] == "partial"
+    assert migrated["outcome_summary"] == "历史记录收尾"
+    assert migrated["evidence"] == ["历史验证证据"]
+    assert migrated["blocker"] == "等待复现"
+    assert migrated["next_checkpoint"] == "phase2-t0-01-cp02"
+    assert migrated["authority"] == "legacy_unverified"
+    assert not any(key.startswith("status") for key in migrated)
+    assert "must_status" not in migrated
+    after_first = storage.DATA_FILE.read_bytes()
+    assert storage.migrate_legacy_fields()["changed"] is False
+    assert storage.DATA_FILE.read_bytes() == after_first
+
+
+def test_record_authority_is_fail_closed_without_mutating_the_record():
+    legacy = {"outcome": "done"}
+
+    assert storage.record_authority(legacy) == "legacy_unverified"
+    assert legacy == {"outcome": "done"}
+    assert storage.record_authority({"authority": "confirmed_closeout_v1"}) == "confirmed_closeout_v1"
+
+
+def test_migration_marks_plain_legacy_records_without_fabricating_checkpoints(temp_data):
+    legacy = _make_record(
+        "2026-07-01",
+        outcome="done",
+        completed_checkpoints=["phase2-t0-01-cp01"],
+    )
+    storage.save_all([legacy])
+
+    storage.migrate_legacy_fields()
+    migrated = storage.load_all()[0]
+
+    assert migrated["authority"] == "legacy_unverified"
+    assert migrated["completed_checkpoints"] == ["phase2-t0-01-cp01"]
+    assert "checkpoint_results" not in migrated
 
 
 # ── _auto_update_summary ──────────────────────────────

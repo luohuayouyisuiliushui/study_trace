@@ -7,7 +7,7 @@ study_trace.profile - 用户画像缺口检测与追问生成
 
 数据源：
   - study_trace 学习记录（data/study_log.json）
-  - study-assistant 知识点数据（自动检测路径，见 syllabus.resolve_assistant_dir()）
+  - study-assistant 规范化理论数据（通过 syllabus 的 HTTP 适配器）
   - 学习基线（.reasonix/learning-baseline.md）
   - 画像状态（.reasonix/profile-state.json）
 
@@ -205,17 +205,17 @@ def calculate_completeness(records: list | None = None) -> dict:
     completeness = answer_score * 50 + data_score * 25 + field_score * 25
 
     # 各维度详情
-    dim_status = {}
+    dimension_states = {}
     for dim in PROFILE_DIMENSIONS:
         did = dim["id"]
         if did in answered:
-            dim_status[did] = {
+            dimension_states[did] = {
                 "label": dim["label"],
                 "answered": True,
                 "date": answered[did].get("date", ""),
             }
         else:
-            dim_status[did] = {
+            dimension_states[did] = {
                 "label": dim["label"],
                 "answered": False,
                 "date": None,
@@ -228,7 +228,7 @@ def calculate_completeness(records: list | None = None) -> dict:
             "data_richness": {"score": round(data_score * 25, 1), "weight": 25, "detail": f"{len(records) if records else 0} 条学习记录"},
             "field_coverage": {"score": round(field_score * 25, 1), "weight": 25, "detail": "扩展字段填充率"},
         },
-        "dimensions": dim_status,
+        "dimensions": dimension_states,
     }
 
 

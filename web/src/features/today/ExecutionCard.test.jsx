@@ -49,3 +49,44 @@ it("uses server-backed entry actions instead of browser-supplied targets", async
   expect(onOpenJoplin).toHaveBeenCalledWith();
   expect(screen.queryByRole("link", { name: /多线程编程/ })).not.toBeInTheDocument();
 });
+
+
+it("renders a capability action with discrete evidence states instead of checkpoint quota", () => {
+  render(<ExecutionCard card={{
+    id: "phase2-t0-01",
+    task_id: "phase2-t0-01",
+    title: "create/join 最小生命周期",
+    execution_model: "task-capability-v1",
+    action_id: "task:phase2-t0-01:r2:capability-gate",
+    current_action: "独立重写最小 create/join 程序",
+    focus_step: { id: "phase2-t0-01-cp04", title: "严格运行三次" },
+    theory_state: "passed",
+    practice_state: "unverified",
+    review_state: "none",
+    theory: [],
+  }} />);
+
+  expect(screen.getByRole("heading", { name: "独立重写最小 create/join 程序" })).toBeVisible();
+  expect(screen.getByText("实践未验证")).toBeVisible();
+  expect(screen.queryByText(/1 \/ 5/)).not.toBeInTheDocument();
+});
+
+
+it("shows the relearning path when quick revalidation theory is not passed", () => {
+  render(<ExecutionCard card={{
+    id: "phase2-t0-01",
+    title: "create/join 最小生命周期",
+    execution_model: "task-capability-v1",
+    entry_policy: "quick-revalidation-v1",
+    current_action: "闭卷解释生命周期并独立重写",
+    theory_state: "not_passed",
+    practice_state: "unverified",
+    review_state: "none",
+    theory: [],
+  }} />);
+
+  expect(screen.getByRole("heading", { name: "不记得生命周期时" })).toBeVisible();
+  expect(screen.getByText(/先保留理论“未通过”，不要确认完成/)).toBeVisible();
+  expect(screen.getByText(/记录不会的点和纠正结果/)).toBeVisible();
+  expect(screen.getByText(/重新闭卷口述并独立实践/)).toBeVisible();
+});

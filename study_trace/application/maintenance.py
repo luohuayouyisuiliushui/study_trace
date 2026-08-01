@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 
 from study_trace import session_timer, storage
@@ -9,11 +10,34 @@ from study_trace import session_timer, storage
 
 def validate() -> dict:
     records = storage.load_all()
-    issues = [
-        issue
-        for index, record in enumerate(records)
-        for issue in storage.validate_record(record, index)
-    ]
+    issues: list[str] = []
+    dates: Counter[str] = Counter()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            issues.extend(storage.validate_record(record, index))
+            continue
+        date = str(record.get("date", "?"))
+        dates[date] += 1
+        issues.extend(storage.validate_record(record, index))
+        duration = record.get("duration_hours")
+        if (
+            record.get("type") == "study"
+            and not str(record.get("content", "")).strip()
+            and not duration
+            and not record.get("blocks")
+        ):
+            issues.append(f"[{index}] {date}: 空学习记录（无内容/时长/学习块）")
+        if (
+            isinstance(duration, (int, float))
+            and not isinstance(duration, bool)
+            and duration > 12
+        ):
+            issues.append(f"[{index}] {date}: 时长 {duration}h 异常（超过 12h）")
+        if "record_id" not in record:
+            issues.append(f"[{index}] {date}: 缺少 record_id（旧记录，不影响功能）")
+    for date, count in dates.items():
+        if count > 1:
+            issues.append(f"{date}: 同日 {count} 条记录（可能有重复）")
     return {"ok": not issues, "records": len(records), "issues": issues}
 
 

@@ -50,6 +50,7 @@ describe("application shell", () => {
     for (const name of ["今日", "记录", "分析", "计划与复习", "工具"]) {
       expect(screen.getByRole("link", { name })).toBeVisible();
     }
+    expect(screen.getByText("本地学习工作台")).toBeVisible();
     const timer = await screen.findByTestId("timer-bar");
     expect(timer).toHaveClass("timer-bar");
     expect(timer).toHaveAttribute("aria-label", "学习计时器");

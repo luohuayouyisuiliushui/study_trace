@@ -302,6 +302,10 @@ a:focus-visible {
   margin-top: 20px;
 }
 
+.today-columns-single {
+  grid-template-columns: minmax(0, 760px);
+}
+
 .execution-card,
 .tool-panel {
   min-width: 0;
@@ -333,6 +337,24 @@ a:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.6;
+}
+
+.action-state-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.action-state-list span {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #f7f8f9;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .muted-row,
@@ -437,7 +459,8 @@ a:focus-visible {
 }
 
 textarea,
-select {
+select,
+input:not([type="checkbox"]):not([type="radio"]) {
   width: 100%;
   border: 1px solid #c9ced3;
   border-radius: 5px;
@@ -447,7 +470,8 @@ select {
 }
 
 textarea:focus,
-select:focus {
+select:focus,
+input:focus {
   outline: 2px solid var(--blue);
   outline-offset: 1px;
 }
@@ -467,6 +491,11 @@ textarea {
 }
 
 select {
+  min-height: 38px;
+  padding: 6px 9px;
+}
+
+input:not([type="checkbox"]):not([type="radio"]) {
   min-height: 38px;
   padding: 6px 9px;
 }
@@ -577,6 +606,262 @@ select {
   border-top: 1px solid var(--border);
 }
 
+.feature-page {
+  display: grid;
+  gap: 18px;
+}
+
+.feature-heading,
+.header-actions,
+.section-title,
+.row-actions,
+.download-link {
+  display: flex;
+  align-items: center;
+}
+
+.feature-heading {
+  min-height: 54px;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.feature-heading h1,
+.feature-band h2,
+.action-panel h2 {
+  margin: 0;
+}
+
+.header-actions,
+.row-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.segmented-control,
+.tab-strip {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.segmented-control button,
+.tab-strip button {
+  min-height: 38px;
+  flex: 0 0 auto;
+  padding: 7px 13px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  color: #40484f;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.segmented-control button:last-child,
+.tab-strip button:last-child {
+  border-right: 0;
+}
+
+.segmented-control button[aria-pressed="true"],
+.tab-strip button[aria-selected="true"] {
+  color: #fff;
+  background: var(--blue);
+}
+
+.operation-form {
+  display: grid;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.operation-form label,
+.action-panel label,
+.danger-zone label {
+  display: grid;
+  gap: 6px;
+  color: #3d464d;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.operation-form .check-row {
+  display: flex;
+}
+
+.form-grid-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.form-details {
+  padding: 10px 0 0;
+  border-top: 1px dashed var(--border);
+}
+
+.form-details summary {
+  margin-bottom: 12px;
+  color: var(--blue);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.feature-band {
+  min-width: 0;
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+.section-title {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.split-bands {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.record-list,
+.structured-list {
+  display: grid;
+  gap: 8px;
+}
+
+.record-row {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.record-row > div:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.record-row strong,
+.record-row span,
+.record-row p {
+  overflow-wrap: anywhere;
+}
+
+.record-row span,
+.record-row p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.danger-icon {
+  color: var(--red);
+}
+
+.action-panel {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.danger-panel,
+.danger-zone {
+  border-color: #d9a3a7;
+}
+
+.danger-zone {
+  display: grid;
+  gap: 12px;
+  padding-top: 18px;
+}
+
+.download-link {
+  width: fit-content;
+  max-width: 100%;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  color: var(--blue);
+  font-weight: 650;
+}
+
+.data-grid {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  margin: 0;
+  background: var(--border);
+}
+
+.data-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.34fr) minmax(0, 1fr);
+  min-width: 0;
+  background: var(--surface);
+}
+
+.data-row > dt,
+.data-row > dd {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+
+.data-row > dt {
+  color: #4a535a;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.data-row > dd {
+  background: #fff;
+}
+
+.structured-item {
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.empty-copy {
+  margin: 0;
+  color: var(--muted);
+}
+
+.pass-band {
+  color: var(--green);
+}
+
+.warning-band {
+  color: var(--amber);
+}
+
+.review-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.75fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.compact-form {
+  padding-top: 0;
+  border-top: 0;
+}
+
 @media (max-width: 760px) {
   .mobile-header {
     position: sticky;
@@ -634,6 +919,10 @@ select {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .action-state-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .today-header,
   .execution-heading,
   .panel-heading {
@@ -642,6 +931,29 @@ select {
 
   .form-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .feature-heading {
+    align-items: flex-start;
+  }
+
+  .feature-heading,
+  .header-actions {
+    flex-direction: column;
+  }
+
+  .header-actions,
+  .header-actions .button {
+    width: 100%;
+  }
+
+  .split-bands,
+  .review-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .data-row {
+    grid-template-columns: minmax(96px, 0.42fr) minmax(0, 1fr);
   }
 
   .timer-actions {

@@ -128,3 +128,65 @@ def test_recompleted_phase_can_be_manually_reapproved_after_revocation(monkeypat
     progress = plan_progress.get_plan_progress(records=records, catalog=catalog)
     assert progress["reapproval_required"] is False
     assert progress["phase_approval_history"]["2"] == ["2026-07-31"]
+
+
+def _closeout_v2() -> dict:
+    return {
+        "type": "study",
+        "record_id": "attempt-t0-01",
+        "date": "2026-08-01",
+        "record_schema": "task-attempt-v2",
+        "authority": "confirmed_closeout_v2",
+        "task_id": "phase2-t0-01",
+        "task_revision": 2,
+        "execution_model": "task-capability-v1",
+        "action_id": "task:phase2-t0-01:r2:capability-gate",
+        "catalog_revision": "phase2-pilot.1",
+        "theory_result": "passed",
+        "practice_result": "passed",
+        "evidence_level": "independent",
+        "generative_help_used": False,
+        "evidence_facts": {},
+        "outcome": "done",
+        "outcome_summary": "initial",
+        "evidence": ["evidence/phase2-t0-01.txt"],
+    }
+
+
+def test_v2_correction_uses_the_same_narrow_closeout_allowlist():
+    record = _closeout_v2()
+    with pytest.raises(AuditEventError, match="不允许"):
+        append_correction(record, {"outcome": "partial"}, "wrong", records=[record])
+    with pytest.raises(AuditEventError, match="不允许"):
+        append_correction(record, {"evidence": ["other"]}, "wrong", records=[record])
+    with pytest.raises(AuditEventError, match="不允许"):
+        append_correction(record, {"duration_hours": 1}, "wrong", records=[record])
+
+    event = append_correction(
+        record, {"outcome_summary": "corrected"}, "clarify", records=[record]
+    )
+    projected = effective_records([record, event])
+    assert projected[0]["outcome_summary"] == "corrected"
+
+
+def test_v2_closeout_can_be_typed_revoked():
+    record = _closeout_v2()
+    event = append_revocation(
+        record, "recheck", records=[record], approved_phases={2}
+    )
+    projected = effective_records([record, event])
+    assert projected[0]["completion_revoked"] is True
+    assert projected[0]["reapproval_required"] is True
+    assert event["target_authority"] == "confirmed_closeout_v2"
+    state = execution.project_task_state(
+        {
+            "id": "phase2-t0-01",
+            "revision": 2,
+            "track": "required",
+            "execution_model": "task-capability-v1",
+        },
+        [record, event],
+    )
+    assert state["theory_state"] == "not_passed"
+    assert state["practice_state"] == "unverified"
+    assert state["complete"] is False

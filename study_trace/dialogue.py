@@ -12,7 +12,7 @@ import datetime
 import math
 from typing import Any, Mapping
 
-from . import storage
+from . import storage, study_record
 
 
 class DialogueCheckinError(ValueError):
@@ -81,13 +81,13 @@ _STUDY_QUESTIONS = (
         accepts_unrecorded=True,
     ),
     DialogueQuestion(
-        key="stuck_point",
+        key="blocker",
         prompt="有没有卡点？没有请明确回答“无”；有的话写具体卡在哪里。",
         required=True,
     ),
     DialogueQuestion(
-        key="status_green",
-        prompt="有什么可验证的结果或证据吗？例如命令输出、测试通过或可运行行为；没有请明确回答“无”。",
+        key="evidence",
+        prompt="有哪些证据文件路径？没有请明确回答“无”；命令描述或时间戳不能代替非空证据文件。",
         required=True,
     ),
     DialogueQuestion(
@@ -99,22 +99,17 @@ _STUDY_QUESTIONS = (
         prompt="开始前是否明确估过时？若有，请给出当时的预估分钟数；没有或只是事后估算请跳过。",
     ),
     DialogueQuestion(
-        key="must_status",
-        prompt="今天 Must 的结果是什么？可选：done、partial、deferred、blocked；没有明确 Must 可跳过。",
-        choices=tuple(storage.MUST_STATUS_OPTIONS[:-1]),
+        key="outcome",
+        prompt="本次结果是什么？可选：done、partial、deferred、blocked；不确定可跳过。",
+        choices=tuple(storage.OUTCOME_OPTIONS),
     ),
     DialogueQuestion(
         key="variance_reason",
         prompt="实际与开始前预估有偏差的原因是什么？没有预估或不确定可跳过。",
     ),
     DialogueQuestion(
-        key="status",
-        prompt="学习过程的主观状态是什么？可选：流畅、一般、吃力、不想学；不确定可跳过。",
-        choices=tuple(storage.STATUS_OPTIONS),
-    ),
-    DialogueQuestion(
-        key="next_start",
-        prompt="下一次准备从哪里开始？不确定可跳过。",
+        key="next_checkpoint",
+        prompt="下一次从哪个检查点开始？不确定可跳过。",
     ),
     DialogueQuestion(
         key="category",
@@ -293,11 +288,7 @@ class DialogueCheckin:
             raise ConfirmationRequired()
 
         record = self.build_draft()
-        storage.add_record(
-            record,
-            record_date=self._answers["record_date"],
-            sync_status=True,
-        )
+        storage.add_record(record, record_date=self._answers["record_date"])
         try:
             storage.write_marker()
         except Exception:
@@ -314,14 +305,13 @@ class DialogueCheckin:
             "content",
             "duration_hours",
             "assistant_time_relation",
-            "stuck_point",
-            "status_green",
+            "blocker",
+            "evidence",
             "v7_task_ref",
             "estimate_minutes",
-            "must_status",
+            "outcome",
             "variance_reason",
-            "status",
-            "next_start",
+            "next_checkpoint",
             "category",
             "blocks",
             "mastery",
@@ -333,7 +323,7 @@ class DialogueCheckin:
             "support_level",
         ):
             self._copy_explicit_value(record, key)
-        return record
+        return study_record.build_study_record(record)
 
     def _build_rest_draft(self) -> dict[str, Any]:
         record: dict[str, Any] = {
@@ -483,25 +473,23 @@ class DialogueCheckin:
                 )
             return value
 
-        if key == "must_status":
+        if key == "outcome":
             if value is None:
                 return None
-            if not isinstance(value, str) or value not in storage.MUST_STATUS_OPTIONS:
+            if not isinstance(value, str) or value not in storage.OUTCOME_OPTIONS:
                 raise DialogueCheckinError(
-                    "must_status 必须是: "
-                    + "、".join(storage.MUST_STATUS_OPTIONS[:-1])
+                    "outcome 必须是: "
+                    + "、".join(storage.OUTCOME_OPTIONS)
                     + " 或 None"
                 )
             return value
 
-        if key == "status":
+        if key == "evidence":
             if value is None:
-                return None
-            if value not in storage.STATUS_OPTIONS:
-                raise DialogueCheckinError(
-                    "status 必须是: " + "、".join(storage.STATUS_OPTIONS)
-                )
-            return value
+                return []
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise DialogueCheckinError("evidence 必须是文件路径列表")
+            return [item.strip() for item in value if item.strip()]
 
         if key == "assistant_time_relation":
             if value not in {"same", "separate", "unknown"}:

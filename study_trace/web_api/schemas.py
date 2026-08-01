@@ -40,12 +40,17 @@ class CloseoutPrepareRequest(ApiModel):
 
 class CloseoutConfirmRequest(ApiModel):
     confirmed: bool
-    outcome: Literal["done", "partial", "deferred", "blocked"]
+    outcome: Literal["done", "partial", "deferred", "blocked"] | None = None
     outcome_summary: str
     blocker: str
+    next_action: str | None = None
     support_level: Literal["独立", "查文档", "与 AI 协作"] | None = None
     theory_gate_passed: bool
     theory_notes: str = ""
+    prediction: str | None = None
+    observation: str | None = None
+    conclusion: str | None = None
+    generative_help_used: bool | None = None
 
 
 class OrdinaryRecordRequest(ApiModel):
@@ -99,7 +104,10 @@ class RevocationRequest(ApiModel):
 class ReviewSaveRequest(ApiModel):
     source_record_id: str
     interval_days: int = Field(gt=0)
-    result: Literal["passed", "failed"]
+    dimension: Literal["theory", "practice"] | None = None
+    stage: int | None = Field(default=None, ge=0)
+    action_kind: Literal["review", "reinforcement"] = "review"
+    result: Literal["passed", "failed", "partial", "deferred"]
     evidence: list[str] = Field(min_length=1)
     confirmed: bool
     record_date: str | None = None

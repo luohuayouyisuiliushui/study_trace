@@ -107,3 +107,15 @@ def test_health_exposes_only_sanitized_diagnostics():
     assert "path" not in response.text.lower()
     assert "token" not in response.text.lower()
     assert "SECRET" not in response.text
+
+
+def test_integration_health_uses_study_assistant_api_url(monkeypatch):
+    from study_trace.application import integrations
+
+    monkeypatch.delenv("STUDY_ASSISTANT_URL", raising=False)
+    monkeypatch.setenv("STUDY_ASSISTANT_API_URL", "http://assistant:8000")
+
+    assert integrations.health()["study_assistant"]["configured"] is True
+
+    monkeypatch.delenv("STUDY_ASSISTANT_API_URL")
+    assert integrations.health()["study_assistant"]["configured"] is False

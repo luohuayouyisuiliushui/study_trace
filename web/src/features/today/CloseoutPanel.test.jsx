@@ -64,6 +64,44 @@ it("requires explicit review confirmation and submits only editable closeout fie
 });
 
 
+it("submits capability observations without browser-derived outcome", async () => {
+  const onConfirm = vi.fn().mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  render(<CloseoutPanel draft={{
+    ...draft,
+    schema_version: 2,
+    prediction: "",
+    observation: "",
+    conclusion: "",
+    next_action: "",
+    generative_help_used: false,
+  }} onPrepare={vi.fn()} onConfirm={onConfirm} />);
+
+  expect(screen.queryByRole("combobox", { name: "结果" })).not.toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "实际完成" }), "独立重写并验证");
+  await user.type(screen.getByRole("textbox", { name: "运行前预测" }), "输出顺序可变");
+  await user.type(screen.getByRole("textbox", { name: "实际观察" }), "三次输出不同");
+  await user.type(screen.getByRole("textbox", { name: "最终结论" }), "join 只等待结束");
+  await user.selectOptions(screen.getByRole("combobox", { name: "支持层级" }), "独立");
+  await user.click(screen.getByRole("checkbox", { name: "理论题或闭卷口述已纠正并通过" }));
+  await user.click(screen.getByRole("checkbox", { name: "我已审阅并确认写入主记录" }));
+  await user.click(screen.getByRole("button", { name: "确认写入主记录" }));
+
+  const payload = onConfirm.mock.calls[0][0];
+  expect(payload).toMatchObject({
+    confirmed: true,
+    outcomeSummary: "独立重写并验证",
+    prediction: "输出顺序可变",
+    observation: "三次输出不同",
+    conclusion: "join 只等待结束",
+    supportLevel: "独立",
+    theoryGatePassed: true,
+    generativeHelpUsed: false,
+  });
+  expect(payload).not.toHaveProperty("outcome");
+});
+
+
 it("shows stale-draft recovery and Joplin warning after durable save", () => {
   const { rerender } = render(
     <CloseoutPanel draft={draft} staleDraft onPrepare={vi.fn()} onConfirm={vi.fn()} />,

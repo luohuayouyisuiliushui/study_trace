@@ -8,7 +8,7 @@ import os
 def health(*, recent_service_errors: list[dict] | None = None) -> dict:
     return {
         "study_assistant": {
-            "configured": bool(os.environ.get("STUDY_ASSISTANT_URL")),
+            "configured": bool(os.environ.get("STUDY_ASSISTANT_API_URL")),
         },
         "ai": {
             "configured": bool(

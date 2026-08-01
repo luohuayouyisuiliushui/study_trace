@@ -34,9 +34,10 @@ def temp_data(tmp_path: Path):
 
 def _make_record(date: str, **overrides) -> dict:
     r = {
-        "type": "study", "duration_hours": 2.0, "blocks": [1, 2],
+        "type": "study", "duration_hours": 2.0,
+        "duration_source": "study_trace_timer", "blocks": [1, 2],
         "content": f"学习内容 {date}", "category": "编码",
-        "stuck_point": "无", "next_start": "", "status": "一般",
+        "stuck_point": "无", "next_start": "",
         "rest_reason": "", "notes": "",
         "date": date, "weekday": "周一", "created_at": f"{date} 10:00:00",
     }
@@ -146,14 +147,29 @@ class TestSummarizeRecords:
         assert result["rest_days"] == 1
         assert result["total_hours"] == 2.0
 
-    def test_status_distribution(self):
+    def test_timer_total_excludes_and_separately_reports_manual_or_legacy_time(self):
         records = [
-            _make_record("2026-07-01", status="流畅"),
-            _make_record("2026-07-02", status="一般"),
-            _make_record("2026-07-03", status="流畅"),
+            _make_record("2026-07-01", duration_hours=1.25),
+            _make_record(
+                "2026-07-01", duration_hours=5.0, duration_source="manual"
+            ),
+            _make_record("2026-07-02", duration_hours=3.0, duration_source=None),
+        ]
+
+        result = analyze.summarize_records(records, "test")
+
+        assert result["total_hours"] == 1.2
+        assert result["manual_or_legacy_hours"] == 8.0
+        assert result["days_with_recorded_hours"] == 1
+
+    def test_outcome_distribution(self):
+        records = [
+            _make_record("2026-07-01", outcome="done"),
+            _make_record("2026-07-02", outcome="partial"),
+            _make_record("2026-07-03", outcome="done"),
         ]
         result = analyze.summarize_records(records, "test")
-        assert result["status_distribution"] == {"一般": 1, "流畅": 2}
+        assert result["outcome_distribution"] == {"done": 2, "partial": 1}
 
     def test_task_mode_and_support_level_distributions(self):
         records = [
@@ -214,21 +230,21 @@ class TestCalcStreak:
         assert analyze._calc_streak(records) == 1
 
 
-# ── get_status ────────────────────────────────────────
+# ── get_overview ──────────────────────────────────────
 
 class TestGetStatus:
     def test_empty(self, temp_data):
-        status = analyze.get_status()
-        assert status["total_records"] == 0
-        assert status["latest"] is None
-        assert status["study_streak"] == 0
+        overview = analyze.get_overview()
+        assert overview["total_records"] == 0
+        assert overview["latest"] is None
+        assert overview["study_streak"] == 0
 
     def test_with_records(self, temp_data):
         storage.add_record(_make_record("2026-07-03", content="abc"))
-        status = analyze.get_status()
-        assert status["total_records"] == 1
-        assert status["unique_study_days"] == 1
-        assert status["latest"]["content"] == "abc"
+        overview = analyze.get_overview()
+        assert overview["total_records"] == 1
+        assert overview["unique_study_days"] == 1
+        assert overview["latest"]["content"] == "abc"
 
     def test_same_day_records_are_sorted_by_created_at(self, temp_data):
         records = [
@@ -244,10 +260,10 @@ class TestGetStatus:
             ),
             _make_record("2026-07-02", content="前一天记录"),
         ]
-        status = analyze.get_status(records)
-        assert status["total_records"] == 3
-        assert status["unique_study_days"] == 2
-        assert status["latest"]["content"] == "较晚记录"
+        overview = analyze.get_overview(records)
+        assert overview["total_records"] == 3
+        assert overview["unique_study_days"] == 2
+        assert overview["latest"]["content"] == "较晚记录"
 
 
 # ── build_summary ─────────────────────────────────────
@@ -257,12 +273,12 @@ class TestBuildSummary:
         storage.add_record(_make_record("2026-07-03", duration_hours=2.5))
         summary = analyze.build_summary()
         assert "generated_at" in summary
-        assert "status" in summary
+        assert "overview" in summary
         assert "weekly" in summary
         assert "monthly" in summary
         assert "trends" in summary
         assert "all_records" in summary
-        assert summary["status"]["total_records"] == 1
+        assert summary["overview"]["total_records"] == 1
 
     def test_summary_all_records_limited_to_30_days(self, temp_data):
         """build_summary 的 all_records 仅包含最近 30 天"""
@@ -279,7 +295,7 @@ class TestBuildSummary:
 
         summary = analyze.build_summary()
 
-        assert summary["status"]["total_records"] == 1
+        assert summary["overview"]["total_records"] == 1
         assert summary["all_records"] == [valid]
         assert records == [None, {"type": "study", "date": "broken"}, valid]
 
@@ -473,7 +489,7 @@ class TestGetTrends:
                 assert w["total_hours"] == 0
 
 
-# ── get_status 追加维度 ─────────────────────────────
+# ── get_overview 追加维度 ───────────────────────────
 
 class TestGetStatusExtra:
     def test_streak_reflects_consecutive_days(self, temp_data):
@@ -483,8 +499,8 @@ class TestGetStatusExtra:
                 _make_record("2026-07-05"),
                 _make_record("2026-07-04"),
             ])
-            status = analyze.get_status()
-            assert status["study_streak"] == 3
+            overview = analyze.get_overview()
+            assert overview["study_streak"] == 3
 
 
 # ── build_summary 追加维度 ──────────────────────────
@@ -608,7 +624,7 @@ class TestCLI:
     def test_status_default(self, temp_data, capsys):
         from study_trace.__main__ import main
 
-        main(["status"])
+        main(["overview"])
         captured = capsys.readouterr()
         data = json.loads(captured.out)
         assert "total_records" in data

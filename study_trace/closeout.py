@@ -37,6 +37,24 @@ def load_draft(path: Path | str) -> dict:
 
 
 def _joplin_markdown(record: dict, draft: dict) -> str:
+    if record.get("record_schema") == "task-attempt-v2":
+        return "\n".join(
+            [
+                f"## {dt.date.today().isoformat()} 任务能力收尾",
+                f"- 动作：`{record.get('action_id') or '未记录'}`",
+                f"- 结果：{record['outcome']}",
+                f"- 理论：{record.get('theory_result') or '未记录'}",
+                f"- 实践：{record.get('practice_result') or '未记录'}",
+                f"- 证据等级：{record.get('evidence_level') or 'unverified'}",
+                f"- 实际完成：{record.get('outcome_summary') or '未记录'}",
+                f"- 预测：{record.get('prediction') or '未记录'}",
+                f"- 观察：{record.get('observation') or '未记录'}",
+                f"- 结论：{record.get('conclusion') or '未记录'}",
+                f"- 阻塞：{record.get('blocker') or '无'}",
+                f"- 下一动作：{record.get('next_action') or '按当前任务状态刷新'}",
+                f"- 支持层级：{record.get('support_level') or '未记录'}",
+            ]
+        )
     return "\n".join(
         [
             f"## {dt.date.today().isoformat()} 收尾",
@@ -66,16 +84,18 @@ def confirm_closeout(
     task, _ = ai_checkin._execution_card(card)
     actual_draft = dict(draft)
     joplin_result: dict = {"state": "not_requested", "note_id": None, "error": None}
+    candidate_note_id = str(actual_draft.pop("joplin_note_id", "") or "").strip()
 
-    ai_checkin.validate_confirmed(
+    record = ai_checkin.save_confirmed(
         actual_draft,
         card,
-        confirmed=True,
+        confirmed=confirmed,
+        record_date=record_date,
         work_root=work_root,
     )
 
     if sync_joplin:
-        note_id = str(actual_draft.get("joplin_note_id") or "").strip()
+        note_id = candidate_note_id
         try:
             if note_id and joplin_api.get_task_note(note_id, task["id"]) is None:
                 note_id = ""
@@ -87,15 +107,8 @@ def confirm_closeout(
             joplin_result.update({"state": "unavailable", "error": _joplin_error("unavailable")})
         if note_id:
             actual_draft["joplin_note_id"] = note_id
+            record["joplin_note_id"] = note_id
             joplin_result.update({"state": "pending", "note_id": note_id})
-
-    record = ai_checkin.save_confirmed(
-        actual_draft,
-        card,
-        confirmed=confirmed,
-        record_date=record_date,
-        work_root=work_root,
-    )
 
     note_id = joplin_result.get("note_id")
     if note_id:

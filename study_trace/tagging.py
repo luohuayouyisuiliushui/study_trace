@@ -73,8 +73,12 @@ def with_inferred_learning_tags(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _evidence(record: Mapping[str, Any]) -> str:
-    fields = ("content", "status_green", "status_done", "notes")
-    return " ".join(_text_value(record.get(field)) for field in fields).lower()
+    fields = ("content", "outcome_summary", "blocker", "notes")
+    evidence_paths = record.get("evidence")
+    path_text = " ".join(_tag_values(evidence_paths))
+    return " ".join(
+        [*(_text_value(record.get(field)) for field in fields), path_text]
+    ).lower()
 
 
 def _text_value(value: Any) -> str:

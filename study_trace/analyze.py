@@ -2,7 +2,7 @@
 study_trace.analyze - AI 可调用的分析接口
 
 用法：
-  python -m study_trace.analyze status       # 当前状态快照（含学习计划进度）
+  python -m study_trace.analyze overview     # 当前概览（含学习计划进度）
   python -m study_trace.analyze weekly       # 本周概况
   python -m study_trace.analyze monthly      # 本月概况
   python -m study_trace.analyze trends       # 趋势分析
@@ -36,7 +36,10 @@ def set_summary_file(path: Path):
 
 
 def load_records() -> list:
-    return _load_all()
+    """Return the common audit projection used by every analysis entry point."""
+    from study_trace.audit_events import effective_records
+
+    return effective_records(_load_all())
 
 
 def get_week_boundaries():
@@ -83,7 +86,7 @@ def _is_usable_analysis_record(record) -> bool:
 
     for field in (
         "weekday", "created_at", "content", "category", "stuck_point",
-        "next_start", "status", "plan_id", "task_mode", "support_level",
+        "next_start", "plan_id", "task_mode", "support_level",
     ):
         if record.get(field) is not None and not isinstance(record.get(field), str):
             return False
@@ -221,7 +224,8 @@ def summarize_records(records, label="期间"):
     """对一组记录做结构化摘要
 
     时长计算规则：
-    - total_hours：按日期去重后求和（同一天多条记录合并）
+    - total_hours：只累计 study_trace_timer 来源（同一天多条记录合并）
+    - manual_or_legacy_hours：单列手工填报和来源不明的旧时长
     - avg_hours_per_study_day：总时长 / 有时长记录的独特学习天数
     - duration_hours 为 null 或 0 的记录不计入 avg 分母
 
@@ -238,9 +242,10 @@ def summarize_records(records, label="期间"):
 
     # 按日期去重计算时长（同一天多条记录合并）
     hours_by_date = {}
-    status_count = {}
+    manual_hours_by_date = {}
     stuck_points = []
     categories = {}
+    outcome_count = {}
     seen_dates_for_study = set()
 
     # 新增维度聚合
@@ -255,23 +260,27 @@ def summarize_records(records, label="期间"):
         date = r.get("date", "")
         dh = r.get("duration_hours")
 
-        # 时长累计（非 null 且 > 0）
+        # 计时器事实与手工/旧时长分开累计，避免重复统计。
         if dh is not None and dh > 0:
-            hours_by_date[date] = hours_by_date.get(date, 0) + dh
+            target = (
+                hours_by_date
+                if r.get("duration_source") == "study_trace_timer"
+                else manual_hours_by_date
+            )
+            target[date] = target.get(date, 0) + dh
 
         # 去重统计独特学习天数
         if date:
             seen_dates_for_study.add(date)
 
-        # 状态分布
-        s = r.get("status", "")
-        if s:
-            status_count[s] = status_count.get(s, 0) + 1
-
         # 卡住点
-        sp = r.get("stuck_point", "")
+        sp = r.get("blocker") or r.get("stuck_point", "")
         if sp and sp not in ("无", "无记录"):
             stuck_points.append(sp)
+
+        outcome = r.get("outcome")
+        if outcome:
+            outcome_count[outcome] = outcome_count.get(outcome, 0) + 1
 
         # 类别分布（支持多选，以 " | " 或旧格式 " + " 分隔）
         cat_raw = r.get("category", "")
@@ -314,6 +323,7 @@ def summarize_records(records, label="期间"):
             support_level_count[slv] = support_level_count.get(slv, 0) + 1
 
     total_hours = sum(hours_by_date.values())
+    manual_or_legacy_hours = sum(manual_hours_by_date.values())
     measured_days = len(hours_by_date)
     unique_study_days = len(seen_dates_for_study)
     avg_hours = round(total_hours / measured_days, 1) if measured_days else 0
@@ -326,9 +336,10 @@ def summarize_records(records, label="期间"):
         "days_with_recorded_hours": measured_days,
         "rest_days": rest_days_count,
         "total_hours": round(total_hours, 1),
+        "manual_or_legacy_hours": round(manual_or_legacy_hours, 1),
         "avg_hours_per_study_day": avg_hours,
-        "status_distribution": dict(sorted(status_count.items())),
         "category_distribution": dict(sorted(categories.items())),
+        "outcome_distribution": dict(sorted(outcome_count.items())),
         "stuck_points": stuck_points,
         "estimate_calibration": get_estimate_calibration(study_records),
     }
@@ -361,11 +372,13 @@ def _record_sort_key(record: dict) -> tuple[str, str]:
     )
 
 
-def get_status(records=None):
-    """当前状态快照（含 study-assistant 学习计划进度）"""
+def get_overview(records=None):
+    """当前学习概览（含 study-assistant 学习计划进度）"""
     if records is None:
         records = load_records()
-    records = _usable_analysis_records(records)
+    from study_trace.audit_events import effective_records
+
+    records = _usable_analysis_records(effective_records(records))
     # 按日期和创建时间降序排列，确保同日多条记录也不依赖文件顺序。
     records = sorted(records, key=_record_sort_key, reverse=True)
     latest = records[0] if records else None
@@ -418,18 +431,6 @@ def get_status(records=None):
         result["assistant_status"] = check_assistant_status()
     except Exception as e:
         _log(f"check_assistant_status failed: {e}")
-
-    # STATUS.md 今日计划 vs 实际对比
-    try:
-        from study_trace.status_md import compare_plan_vs_actual, get_today_entry
-        comparison = compare_plan_vs_actual()
-        if comparison.get("plan") or comparison.get("actual"):
-            result["status_md"] = comparison
-        today_entry = get_today_entry()
-        if today_entry and today_entry.get("must"):
-            result["status_md_today_must"] = today_entry.get("must")
-    except Exception as e:
-        _log(f"status_md integration failed: {e}")
 
     # 学习计划 v7 进度
     try:
@@ -503,6 +504,9 @@ def get_weekly(records=None):
     """本周概况"""
     if records is None:
         records = load_records()
+    from study_trace.audit_events import effective_records
+
+    records = effective_records(records)
     last_monday, monday = get_week_boundaries()
     today = datetime.date.today()
     # 上限为今天+1（与 monthly 行为一致，避免把未来日期算入本周）
@@ -520,6 +524,9 @@ def get_monthly(records=None):
     """本月概况"""
     if records is None:
         records = load_records()
+    from study_trace.audit_events import effective_records
+
+    records = effective_records(records)
     first_last, first_this = get_month_boundaries()
     today = datetime.date.today()
     # 上限为今天+1（确保今天数据被包含），且不超过下个月1号
@@ -539,6 +546,9 @@ def get_trends(records=None):
     """趋势分析：过去4周对比"""
     if records is None:
         records = load_records()
+    from study_trace.audit_events import effective_records
+
+    records = effective_records(records)
     today = datetime.date.today()
     week_labels = ["上周", "上两周", "上三周", "上四周"]
     weeks = []
@@ -550,28 +560,32 @@ def get_trends(records=None):
     return {"weekly_trend": weeks}
 
 
-def build_summary():
+def build_summary(records=None):
     """生成全量摘要并写入 summary.json（原子写入）
 
     注意：all_records 仅保留最近 30 天，避免 AI context 膨胀。
     """
-    all_records = _usable_analysis_records(load_records())
+    from study_trace.audit_events import effective_records
+
+    all_records = _usable_analysis_records(
+        effective_records(records if records is not None else load_records())
+    )
     thirty_days_ago = (datetime.date.today() - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
     recent_records = [r for r in all_records if r["date"] >= thirty_days_ago]
 
     summary = {
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "status": get_status(all_records),
+        "overview": get_overview(all_records),
         "weekly": get_weekly(all_records),
         "monthly": get_monthly(all_records),
         "trends": get_trends(all_records),
         "estimate_calibration": get_estimate_calibration(all_records),
         "all_records": recent_records,
     }
-    # today_assistant_time 已包含在 status 中，同步到顶层方便读取
-    status_data = summary["status"]
-    if "today_assistant_time" in status_data:
-        summary["today_assistant_time"] = status_data["today_assistant_time"]
+    # today_assistant_time 已包含在 overview 中，同步到顶层方便读取
+    overview_data = summary["overview"]
+    if "today_assistant_time" in overview_data:
+        summary["today_assistant_time"] = overview_data["today_assistant_time"]
     SUMMARY_FILE.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(SUMMARY_FILE, json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
@@ -644,18 +658,18 @@ def get_detailed_analysis(records: list) -> dict:
 
     study_records = [r for r in records if r.get("type") == "study"]
 
-    # 1. 星期效率分析：哪天学习状态最好
-    weekday_status = {}  # {weekday_name: {status: count, total: count}}
+    # 1. 星期闭环结果：只统计显式 outcome，不推断主观状态。
+    weekday_outcomes = {}
     weekday_order = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     for r in study_records:
         wd = r.get("weekday", "")
-        st = r.get("status", "")
-        if wd and st:
-            if wd not in weekday_status:
-                weekday_status[wd] = {"total": 0, "status_count": {}}
-            weekday_status[wd]["total"] += 1
-            weekday_status[wd]["status_count"][st] = \
-                weekday_status[wd]["status_count"].get(st, 0) + 1
+        outcome = r.get("outcome", "")
+        if wd and outcome:
+            if wd not in weekday_outcomes:
+                weekday_outcomes[wd] = {"total": 0, "outcome_count": {}}
+            weekday_outcomes[wd]["total"] += 1
+            weekday_outcomes[wd]["outcome_count"][outcome] = \
+                weekday_outcomes[wd]["outcome_count"].get(outcome, 0) + 1
 
     # 2. 块效率分析：哪块学习产出最好
     #    统计每块的平均掌握度
@@ -680,14 +694,6 @@ def get_detailed_analysis(records: list) -> dict:
             if r.get("date") == day_str:
                 day_hours += r.get("duration_hours") or 0
         daily_hours.append((day_str[-5:], round(day_hours, 1)))  # "07-06" 格式
-
-    # 4. 状态与掌握度相关性
-    status_mastery = {}
-    for r in study_records:
-        st = r.get("status", "")
-        m = r.get("mastery")
-        if st and m is not None:
-            status_mastery.setdefault(st, []).append(m)
 
     # 5. 块使用热力图（ASCII）
     block_names = {
@@ -741,10 +747,9 @@ def get_detailed_analysis(records: list) -> dict:
         exercise_acc = round(total_correct / total_exercises * 100, 1)
 
     return {
-        "weekday_analysis": weekday_status,
+        "weekday_analysis": weekday_outcomes,
         "weekday_order": weekday_order,
         "daily_trend": daily_hours,
-        "status_mastery": status_mastery,
         "block_heat": block_heat,
         "learning_style": learning_style,
         "learning_style_detail": learning_style_detail,
@@ -753,93 +758,6 @@ def get_detailed_analysis(records: list) -> dict:
         "exercise_accuracy": exercise_acc,
         "estimate_calibration": get_estimate_calibration(study_records),
     }
-
-
-# ── STATUS.md 报告辅助函数 ─────────────────────────
-
-def _build_status_md_section(records) -> str:
-    """构建周报中的 STATUS.md 每日执行日志部分。
-
-    读取 STATUS.md，展示最近 7 天的 Must vs Done 对比。
-    """
-    try:
-        from study_trace.status_md import (
-            parse_status_md,
-            get_status_path,
-            _get_must_status_for_date,
-        )
-        from datetime import date, timedelta
-
-        status_path = get_status_path()
-        if status_path is None:
-            return ""
-        entries = parse_status_md(status_path)
-        if not entries:
-            return ""
-
-        today = date.today()
-        lines = ["## STATUS.md 每日执行日志", ""]
-
-        has_content = False
-        for i in range(7):
-            day = today - timedelta(days=i)
-            day_str = day.strftime("%Y-%m-%d")
-            entry = entries.get(day_str)
-            if not entry:
-                continue
-
-            must = entry.get("must", "").strip()
-            done = entry.get("done", "").strip()
-            blocked = entry.get("blocked", "").strip()
-            must_status = _get_must_status_for_date(day_str, records)
-
-            if not must and not done:
-                continue
-
-            has_content = True
-            weekday_cn = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][day.weekday()]
-            lines.append(f"### {day_str} {weekday_cn}")
-            lines.append("")
-
-            if must:
-                # 判断 Must 完成状态
-                if must_status == "done":
-                    status_icon = "✅"
-                elif must_status == "partial":
-                    status_icon = "🟡"
-                elif must_status == "blocked":
-                    status_icon = "🚫"
-                elif must_status == "deferred":
-                    status_icon = "⏸️"
-                else:
-                    status_icon = "❔"
-                # 截断过长文本
-                must_short = must[:80] + "..." if len(must) > 80 else must
-                status_suffix = f"（{must_status}）" if must_status else "（未显式记录结果）"
-                lines.append(f"- {status_icon} **Must**: {must_short} {status_suffix}")
-
-            if done:
-                done_short = done[:80] + "..." if len(done) > 80 else done
-                lines.append(f"- **Done**: {done_short}")
-
-            if blocked and blocked not in ("无", ""):
-                lines.append(f"- ⚠️ **Blocked**: {blocked}")
-
-            # 明日规划（从下一天条目读取 Must）
-            next_day = day + timedelta(days=1)
-            next_entry = entries.get(next_day.strftime("%Y-%m-%d"))
-            if next_entry and next_entry.get("must"):
-                next_must = next_entry["must"][:80] + "..." if len(next_entry["must"]) > 80 else next_entry["must"]
-                lines.append(f"- 📅 **明日 Must**: {next_must}")
-
-            lines.append("")
-
-        if has_content:
-            return "\n".join(lines)
-        return ""
-    except Exception as e:
-        _log(f"STATUS.md report section failed: {e}")
-        return ""
 
 
 # ── report（结构化报告生成，参考 DataAgent 报告设计）───
@@ -852,7 +770,9 @@ def get_report(records=None):
     """
     if records is None:
         records = load_records()
-    records = _usable_analysis_records(records)
+    from study_trace.audit_events import effective_records
+
+    records = _usable_analysis_records(effective_records(records))
     today = datetime.date.today()
 
     # 过去 7 天（含今天），确保学习天数统计有稳定窗口
@@ -888,7 +808,7 @@ def get_report(records=None):
     # 卡点聚合（限定本周，避免历史问题误认为本周问题）
     all_stuck = {}
     for r in week_records:
-        sp = r.get("stuck_point", "")
+        sp = r.get("blocker") or r.get("stuck_point", "")
         if sp and sp not in ("无", "无记录", ""):
             all_stuck[sp] = all_stuck.get(sp, 0) + 1
 
@@ -954,16 +874,15 @@ def get_report(records=None):
     lines.append(f"- **总记录数**: {len(records)} 条")
     lines.append("")
 
-    # 状态分布
-    status_dist = weekly.get("status_distribution", {})
-    if status_dist:
-        status_line = " | ".join(f"{k}: {v}次" for k, v in status_dist.items())
-        lines.append(f"- **状态分布**: {status_line}")
-
     task_mode_dist = weekly.get("task_mode_distribution", {})
     if task_mode_dist:
         task_mode_line = " | ".join(f"{k}: {v}次" for k, v in task_mode_dist.items())
         lines.append(f"- **任务模式分布**: {task_mode_line}")
+
+    outcome_dist = weekly.get("outcome_distribution", {})
+    if outcome_dist:
+        outcome_line = " | ".join(f"{key}: {value}次" for key, value in outcome_dist.items())
+        lines.append(f"- **任务结果分布**: {outcome_line}")
 
     support_level_dist = weekly.get("support_level_distribution", {})
     if support_level_dist:
@@ -1007,7 +926,6 @@ def get_report(records=None):
         if "category" in latest_tags.inferred_fields:
             category_label += "（推断）"
         lines.append(f"**类别**: {category_label}")
-        lines.append(f"**状态**: {latest.get('status', '')}")
         if latest.get("mastery"):
             lines.append(f"**掌握度**: {latest['mastery']}/5")
         if latest_tags.material_type:
@@ -1024,8 +942,9 @@ def get_report(records=None):
             lines.append(f"**任务模式**: {latest['task_mode']}")
         if latest.get("support_level"):
             lines.append(f"**支持层级**: {latest['support_level']}")
-        if latest.get("next_start"):
-            lines.append(f"**明天起点**: {latest['next_start']}")
+        next_checkpoint = latest.get("next_checkpoint") or latest.get("next_start")
+        if next_checkpoint:
+            lines.append(f"**下一检查点**: {next_checkpoint}")
         lines.append("")
 
     # 4. 学习计划进度
@@ -1053,18 +972,6 @@ def get_report(records=None):
             lines.append(time_str)
         if exercise_str:
             lines.append(exercise_str)
-        lines.append("")
-
-    # 4c. STATUS.md 每日执行日志（带异常保护，失败不影响报告主体）
-    try:
-        status_md_section = _build_status_md_section(records)
-        if status_md_section:
-            lines.append(status_md_section)
-            lines.append("")
-    except Exception as e:
-        from study_trace.storage import _log
-        _log(f"STATUS.md 章节生成失败: {e}")
-        lines.append("⚠ STATUS.md 章节（读取失败，已跳过）")
         lines.append("")
 
     # 5. 卡点追踪
@@ -1138,7 +1045,7 @@ def get_report(records=None):
                 # 使用增强的 get_plan_summary
                 if plan:
                     ps = get_plan_summary(plan)
-                    lines.append(f"  - 知识点进度: {ps['done_topics']}/{ps['total_topics']} ({ps['progress_pct']}%)")
+                    lines.append(f"  - 已学习知识点: {ps['studied_topics']}/{ps['total_topics']} ({ps['study_progress_pct']}%)")
                     if ps["total_hours"] > 0:
                         lines.append(f"  - 累计学习时间: {ps['total_hours']}h")
                     if ps["exercise_total"] > 0:
@@ -1146,7 +1053,7 @@ def get_report(records=None):
                     # 阶段进度
                     for pp in ps.get("phase_progress", []):
                         if pp["total"] > 0:
-                            lines.append(f"    - {pp['phase_name']}: {pp['done']}/{pp['total']} ({pp['pct']}%)")
+                            lines.append(f"    - {pp['phase_name']}: {pp['studied']}/{pp['total']} ({pp['pct']}%)")
             lines.append("")
         except Exception as e:
             _log(f"per-course stats failed: {e}")
@@ -1168,21 +1075,20 @@ def get_report(records=None):
                     lines.append(f"  {day_label}: {bar} {hours}h")
                 lines.append("")
 
-            # 星期效率分析
+            # 星期闭环结果
             wd_data = da.get("weekday_analysis", {})
             wd_order = da.get("weekday_order", [])
             if wd_data:
-                lines.append("## 星期效率分析")
+                lines.append("## 星期闭环结果")
                 lines.append("")
-                lines.append("哪几天学习状态最好：")
+                lines.append("按显式记录的 outcome 汇总：")
                 lines.append("")
                 for wd in wd_order:
                     if wd in wd_data:
                         info = wd_data[wd]
-                        sc = info.get("status_count", {})
-                        best = max(sc, key=sc.get) if sc else "无"
-                        status_line = " | ".join(f"{k}:{v}" for k, v in sorted(sc.items()))
-                        lines.append(f"  - **{wd}** ({info['total']}次): {status_line}")
+                        outcomes = info.get("outcome_count", {})
+                        outcome_line = " | ".join(f"{k}:{v}" for k, v in sorted(outcomes.items()))
+                        lines.append(f"  - **{wd}** ({info['total']}次): {outcome_line}")
                 lines.append("")
 
             # 块使用热力图
@@ -1250,25 +1156,22 @@ CSV_FIELD_ORDER = [
     "content",
     "category",
     "plan_id",
-    "stuck_point",
-    "next_start",
-    "status",
+    "blocker",
+    "next_checkpoint",
     "mastery",
     "material_type",
     "action_type",
     "sleep_hours",
     "exercise_correct",
     "exercise_total",
-    "status_done",
-    "status_green",
-    "status_blocked",
-    "status_next",
-    "status_must",
-    "status_should",
-    "status_could",
+    "task_id",
+    "checkpoint_id",
+    "checkpoint_results",
+    "outcome",
+    "outcome_summary",
+    "evidence",
     "v7_task_ref",
     "estimate_minutes",
-    "must_status",
     "variance_reason",
     "task_mode",
     "support_level",
@@ -1318,4 +1221,4 @@ if __name__ == "__main__":
 
     from study_trace.__main__ import main as _main
 
-    _main(["analyze", *_sys.argv[1:]], analyze_default="status")
+    _main(["analyze", *_sys.argv[1:]], analyze_default="overview")

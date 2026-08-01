@@ -25,12 +25,16 @@ it("loads every analysis view and exposes generated report downloads", async () 
   };
   const user = userEvent.setup();
   render(<AnalysisPage client={client} />);
-  expect(await screen.findByText("total_records")).toBeVisible();
+  expect(await screen.findByText("有效记录")).toBeVisible();
   expect(await screen.findByRole("link", { name: "下载 older_report.md" })).toHaveAttribute("href", "/api/v1/exports/older_report.md");
 
-  for (const name of ["周对比", "月对比", "趋势"]) {
-    await user.click(screen.getByRole("tab", { name }));
-  }
+  await user.click(screen.getByRole("tab", { name: "周对比" }));
+  expect(await screen.findByText("本周 3 小时")).toBeVisible();
+  expect(screen.getByText("上周 2 小时")).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "月对比" }));
+  expect(await screen.findByText("本月 8 小时")).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "趋势" }));
+  expect(await screen.findByRole("img", { name: "学习时长趋势" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "生成摘要" }));
   await user.click(screen.getByRole("button", { name: "生成报告" }));
 

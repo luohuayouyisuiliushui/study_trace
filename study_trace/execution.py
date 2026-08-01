@@ -6,6 +6,11 @@ from collections.abc import Iterable
 
 
 OUTCOMES = {"done", "partial", "deferred", "blocked"}
+LEGACY_MODEL = "checkpoint-closure-v1"
+CAPABILITY_MODEL = "task-capability-v1"
+CONFIRMED_TASK_AUTHORITY = "confirmed_closeout_v2"
+TASK_RECORD_SCHEMA = "task-attempt-v2"
+EVIDENCE_LEVELS = {"unverified": 0, "supported": 1, "independent": 2}
 
 
 def task_checkpoints(task: dict) -> list[dict]:
@@ -59,6 +64,15 @@ def completed_checkpoint_ids(records: Iterable[dict], task_id: str) -> set[str]:
 
 def checkpoint_state(task: dict, records: Iterable[dict]) -> dict:
     """Project the authoritative checkpoint cursor for one task."""
+    if task.get("execution_model") == CAPABILITY_MODEL:
+        state = project_task_state(task, records)
+        return {
+            "task_id": str(task["id"]),
+            "checkpoint_ids": [],
+            "completed_checkpoint_ids": [],
+            "current_checkpoint_id": "",
+            "complete": state["complete"],
+        }
     from study_trace.audit_events import effective_records
 
     actual_records = effective_records(records)
@@ -83,6 +97,8 @@ def checkpoint_transition(
     outcome: str,
 ) -> dict:
     """Validate and project one checkpoint result without mutating records."""
+    if task.get("execution_model") == CAPABILITY_MODEL:
+        raise ValueError("任务能力模型不使用 checkpoint transition")
     state = checkpoint_state(task, records)
     if checkpoint_id not in state["checkpoint_ids"]:
         raise ValueError("草稿检查点不属于当前任务")
@@ -107,7 +123,7 @@ def checkpoint_transition(
     }
 
 
-def task_is_done(task: dict, records: Iterable[dict]) -> bool:
+def _legacy_task_is_done(task: dict, records: Iterable[dict]) -> bool:
     from study_trace.storage import (
         CONFIRMED_CLOSEOUT_AUTHORITY,
         record_authority,
@@ -126,6 +142,86 @@ def task_is_done(task: dict, records: Iterable[dict]) -> bool:
     return bool(required) and required.issubset(completed) and any(
         record_outcome(record) == "done" for record in confirmed_records
     )
+
+
+def _capability_records(task: dict, records: Iterable[dict]) -> tuple[list[dict], list[dict]]:
+    from study_trace.audit_events import effective_records
+
+    task_records = records_for_task(effective_records(records), str(task["id"]))
+    current: list[dict] = []
+    older: list[dict] = []
+    for record in task_records:
+        if record.get("completion_revoked"):
+            continue
+        if (
+            record.get("authority") == CONFIRMED_TASK_AUTHORITY
+            and record.get("record_schema") == TASK_RECORD_SCHEMA
+            and record.get("task_revision") == task.get("revision")
+        ):
+            current.append(record)
+        else:
+            older.append(record)
+    return current, older
+
+
+def project_task_state(
+    task: dict,
+    records: Iterable[dict],
+    artifact_state: str | None = None,
+) -> dict:
+    """Project one task without allowing records from another execution model."""
+    model = str(task.get("execution_model") or LEGACY_MODEL)
+    if model != CAPABILITY_MODEL:
+        state = checkpoint_state(task, records)
+        return {
+            **state,
+            "execution_model": LEGACY_MODEL,
+            "track": task_track(task),
+            "theory_state": "passed" if state["complete"] else "not_passed",
+            "practice_state": "independent" if state["complete"] else "unverified",
+            "review_state": "none",
+            "artifact_state": artifact_state or "unknown",
+            "revalidation_candidate": False,
+        }
+
+    current, older = _capability_records(task, records)
+    theory_state = (
+        "passed"
+        if any(record.get("theory_result") == "passed" for record in current)
+        else "not_passed"
+    )
+    evidence_levels = [
+        str(record.get("evidence_level"))
+        for record in current
+        if record.get("evidence_level") in EVIDENCE_LEVELS
+    ]
+    practice_state = max(
+        evidence_levels,
+        key=lambda value: EVIDENCE_LEVELS[value],
+        default="unverified",
+    )
+    complete = (
+        theory_state == "passed"
+        and practice_state == "independent"
+        and any(record_outcome(record) == "done" for record in current)
+    )
+    return {
+        "task_id": str(task["id"]),
+        "execution_model": CAPABILITY_MODEL,
+        "track": task_track(task),
+        "theory_state": theory_state,
+        "practice_state": practice_state,
+        "review_state": "none",
+        "artifact_state": artifact_state or "unknown",
+        "revalidation_candidate": bool(older),
+        "complete": complete,
+    }
+
+
+def task_is_done(task: dict, records: Iterable[dict]) -> bool:
+    if task.get("execution_model") == CAPABILITY_MODEL:
+        return bool(project_task_state(task, records)["complete"])
+    return _legacy_task_is_done(task, records)
 
 
 def select_current(
@@ -150,11 +246,16 @@ def select_current(
             f"不能跳过当前任务 {task.get('id')}；指定任务必须等于权威游标"
         )
 
-    checkpoints = task_checkpoints(task)
-    completed = completed_checkpoint_ids(records, task["id"])
-    checkpoint = next((item for item in checkpoints if item["id"] not in completed), None)
-    if checkpoint is None:
-        checkpoint = checkpoints[-1] if checkpoints else None
+    if task.get("execution_model") == CAPABILITY_MODEL:
+        checkpoints: list[dict] = []
+        completed: set[str] = set()
+        checkpoint = None
+    else:
+        checkpoints = task_checkpoints(task)
+        completed = completed_checkpoint_ids(records, task["id"])
+        checkpoint = next((item for item in checkpoints if item["id"] not in completed), None)
+        if checkpoint is None:
+            checkpoint = checkpoints[-1] if checkpoints else None
     return {
         "complete": False,
         "track": task_track(task),
@@ -188,19 +289,28 @@ def track_progress(tasks: list[dict], records: list[dict], *, track: str) -> dic
     records = effective_records(records)
     track_tasks = [task for task in tasks if task_track(task) == track]
     tasks_done = sum(task_is_done(task, records) for task in track_tasks)
+    contains_capability = any(
+        task.get("execution_model") == CAPABILITY_MODEL for task in track_tasks
+    )
     checkpoints_total = 0
     checkpoints_done = 0
     for task in track_tasks:
         state = checkpoint_state(task, records)
         checkpoints_total += len(state["checkpoint_ids"])
         checkpoints_done += len(state["completed_checkpoint_ids"])
-    return {
+    result = {
         "tasks_done": tasks_done,
         "tasks_total": len(track_tasks),
-        "checkpoints_done": checkpoints_done,
-        "checkpoints_total": checkpoints_total,
         "complete": bool(track_tasks) and tasks_done == len(track_tasks),
     }
+    if not contains_capability:
+        result.update(
+            {
+                "checkpoints_done": checkpoints_done,
+                "checkpoints_total": checkpoints_total,
+            }
+        )
+    return result
 
 
 def catalog_state(

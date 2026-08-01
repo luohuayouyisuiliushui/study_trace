@@ -134,7 +134,39 @@ describe("Today daily loop", () => {
     expect(screen.getByText("00:00:42")).toBeVisible();
   });
 
+  it("does not recover a stopped session from a different action on the same task", async () => {
+    const client = makeClient({
+      planSequence: [{
+        ...makePlan(),
+        cards: [{
+          ...makePlan().cards[0],
+          execution_model: "task-capability-v1",
+          action_id: "task:phase2-t0-01:r2:capability-gate",
+          current_action: "独立重写最小 create/join 程序",
+          focus_step: { id: "phase2-t0-01-cp04", title: "严格运行三次" },
+          current_checkpoint: undefined,
+        }],
+      }],
+      timer: {
+        state: "idle",
+        elapsed_seconds: 0,
+        last_session: {
+          state: "stopped",
+          task_id: "task",
+          action_id: "task:task:r1:old-action",
+          elapsed_seconds: 42,
+        },
+      },
+    });
+
+    render(<TodayPage client={client} />);
+
+    expect(await screen.findByText("00:00:00")).toBeVisible();
+    expect(screen.queryByText("00:00:42")).not.toBeInTheDocument();
+  });
+
   it("starts from the server plan without sending browser authority", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date("2026-08-01T21:00:00+08:00").getTime());
     const client = makeClient();
     client.request.mockImplementation(async (path, options = {}) => {
       if (path === "/api/v1/daily-plan") return { data: makePlan(), etag: '"plan"' };
@@ -191,6 +223,7 @@ describe("Today daily loop", () => {
     await act(async () => {});
 
     expect(screen.getByRole("status", { name: "停止扩展提醒" })).toHaveTextContent("已到 22:10");
+    expect(screen.getByRole("button", { name: "开始计时" })).toBeDisabled();
     expect(client.request.mock.calls.some(([path]) => path === "/api/v1/timer/stop")).toBe(false);
   });
 
@@ -236,6 +269,7 @@ describe("Today daily loop", () => {
   });
 
   it("refreshes the reviewed plan as well as the timer after a mutation conflict", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date("2026-08-01T21:00:00+08:00").getTime());
     const conflict = Object.assign(new Error("执行卡已更新"), { status: 409 });
     const client = makeClient();
     client.request.mockImplementation(async (path, options = {}) => {

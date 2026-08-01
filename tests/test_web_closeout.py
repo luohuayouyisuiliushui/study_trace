@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 from study_trace import joplin_api, session_timer, storage
 from tests.test_application_closeout import GREEN_TEXT, _card
+from tests.test_ai_checkin import _capability_card, _stop_capability_timer
+from tests.test_task_evidence import init_capability_repository
 
 
 def _client(monkeypatch, card):
@@ -207,3 +209,82 @@ def test_public_draft_sanitizes_legacy_joplin_error():
     })
 
     assert public["joplin_sync"] == {"state": "failed", "error": "Joplin 同步失败"}
+
+
+def test_closeout_api_confirms_capability_without_accepting_protected_fields(
+    tmp_path: Path,
+    monkeypatch,
+):
+    init_capability_repository(tmp_path)
+    card = _capability_card(tmp_path)
+    _stop_capability_timer()
+    client, settings = _client(monkeypatch, card)
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        prepared = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": False},
+        )
+        draft_id = prepared.json()["draft"]["draft_id"]
+        confirmed = client.post(
+            f"/api/v1/closeout/drafts/{draft_id}/confirm",
+            headers={**headers, "If-Match": prepared.headers["etag"]},
+            json={
+                "confirmed": True,
+                "outcomeSummary": "独立重写并验证",
+                "blocker": "",
+                "nextAction": "",
+                "supportLevel": "独立",
+                "theoryGatePassed": True,
+                "theoryNotes": "闭卷口述通过",
+                "prediction": "打印顺序不固定",
+                "observation": "三次运行顺序不同",
+                "conclusion": "join 不约束此前打印顺序",
+                "generativeHelpUsed": False,
+            },
+        )
+
+    assert confirmed.status_code == 200
+    record = confirmed.json()["record"]
+    assert record["authority"] == "confirmed_closeout_v2"
+    assert record["record_schema"] == "task-attempt-v2"
+    assert record["evidence_level"] == "independent"
+    assert record["outcome"] == "done"
+
+
+def test_closeout_api_rejects_capability_outcome_override(
+    tmp_path: Path,
+    monkeypatch,
+):
+    init_capability_repository(tmp_path)
+    card = _capability_card(tmp_path)
+    _stop_capability_timer()
+    client, settings = _client(monkeypatch, card)
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        prepared = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": False},
+        )
+        response = client.post(
+            f"/api/v1/closeout/drafts/{prepared.json()['draft']['draft_id']}/confirm",
+            headers={**headers, "If-Match": prepared.headers["etag"]},
+            json={
+                "confirmed": True,
+                "outcome": "done",
+                "outcomeSummary": "伪造完成",
+                "blocker": "",
+                "supportLevel": "独立",
+                "theoryGatePassed": True,
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "closeout_invalid"
+    assert storage.load_all() == []

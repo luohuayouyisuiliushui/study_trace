@@ -79,7 +79,10 @@ export default function AppShell({ children, currentPath = "/", showDefaultTimer
         inert={collapsed}
         style={{ position: "fixed" }}
       >
-        <div className="product-name">study_trace</div>
+        <div className="product-name">
+          <strong>study_trace</strong>
+          <span>本地学习工作台</span>
+        </div>
         <nav aria-label="主导航" data-collapsed={String(collapsed)}>
           {NAVIGATION.map(({ to, label, icon: Icon, end }) => {
             const active = end ? currentPath === to : currentPath.startsWith(to);

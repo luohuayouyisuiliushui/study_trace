@@ -1,29 +1,24 @@
 """
-study_trace.syllabus - study-assistant 联动模块
+study_trace.syllabus - study-assistant 理论事实适配器
 
 功能：
-  只读 — 读取 study-assistant 的学习计划/知识点数据，增强分析
-  写入 — 标记完成度、累加学习时间、追加薄弱点
+  只读 — 通过专用 HTTP API 读取规范化理论事实，增强分析
+  显式写入 — 经 study-assistant Server API 更新理论学习数据
 
-study-assistant 数据位置（自动检测优先级）：
-  1. 环境变量 STUDY_ASSISTANT_DIR
-  2. 同盘符邻项目 C:\\.a\\study-assistant\\server\\data\\learn\\plans\\
-  3. 旧路径 D:/study-assistant/server/data/learn/plans/（向后兼容）
-
-写入统一调用本机 Server API：
-  默认 http://127.0.0.1:3001/api/learn
+读写统一调用本机 Server API：
+  默认 http://127.0.0.1:3001/api
   可用环境变量 STUDY_ASSISTANT_API_URL 覆盖
 
-数据模型（study-assistant v2）：
-  Plan  { id, name, phases[], topics[], examPapers[], history[] }
+数据模型（study-trace integration v1）：
+  Plan  { id, name, phases[], topics[], answeredExercises, ... }
   Phase { id, name, order }
-  Topic { id, title, phaseId, level, parentId, order, done, timeSpent,
-          timeLog[{date, seconds}], exercises[], weakPoints[],
-          prerequisites[], relatedTopics[], difficulty, ... }
+  Topic { id, title, phaseId, level, parentId, order, detailAvailable, studied,
+          timeSpentSeconds, timeLog[], answeredExercises, correctExercises,
+          incorrectExercises, weakPoints[], mastery }
 
 使用方式（通过 analyze.py 调用）：
   python -m study_trace.analyze syllabus    # 输出学习计划总览
-  python -m study_trace.analyze status      # 增强版（含进度）
+  python -m study_trace.analyze overview    # 增强版（含进度）
 """
 
 from __future__ import annotations
@@ -36,81 +31,21 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 # ── 路径配置 ──────────────────────────────────────────
 
 _ASSISTANT_API_URL_ENV = "STUDY_ASSISTANT_API_URL"
-_DEFAULT_ASSISTANT_API_URL = "http://127.0.0.1:3001/api/learn"
+_DEFAULT_ASSISTANT_API_URL = "http://127.0.0.1:3001/api"
 _ASSISTANT_API_TIMEOUT_SECONDS = 5.0
+STUDY_TRACE_THEORY_CONTRACT_VERSION = "study-trace-theory-v1"
 
 
 class AssistantWriteError(RuntimeError):
-    """study-assistant 写入 API 不可用或返回无效响应。"""
+    """study-assistant API 不可用或返回无效响应。"""
 
     def __init__(self, message: str, *, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
-
-# 自动检测候选路径（按优先级排列）
-_AUTO_CANDIDATES: list[Path] = []
-
-# 候选 1：邻项目（与 study_trace 同盘符的 study-assistant）
-_this_file = Path(__file__).resolve()
-for _anchor in [_this_file.parent.parent]:  # study_trace 包根目录 C:\.a\study_trace
-    _candidate = _anchor.parent / "study-assistant" / "server" / "data" / "learn" / "plans"
-    _AUTO_CANDIDATES.append(_candidate)
-
-# 候选 2：旧路径（向后兼容）
-_AUTO_CANDIDATES.append(Path("D:/study-assistant/server/data/learn/plans"))
-
-
-def resolve_assistant_dir() -> Path | None:
-    """解析 study-assistant 计划目录（自动检测 + 环境变量）
-
-    检测逻辑：
-    1. 环境变量 STUDY_ASSISTANT_DIR（最高优先级，可设为具体 plans 目录）
-    2. 环境变量 STUDY_ASSISTANT_PLANS_DIR（同上，更明确的命名）
-    3. 自动检测候选路径（邻项目 > 旧路径）
-    4. 如果以上都不存在，返回 None
-
-    返回 None 表示无法找到 study-assistant 数据目录。
-    """
-    # 环境变量优先（两个可能的变量名）
-    for env_var in ("STUDY_ASSISTANT_DIR", "STUDY_ASSISTANT_PLANS_DIR"):
-        env_val = os.environ.get(env_var)
-        if env_val:
-            p = Path(env_val)
-            if p.exists():
-                return p
-            # 如果环境变量指向的是项目根目录而非 plans 子目录，自动补全
-            p2 = p / "server" / "data" / "learn" / "plans"
-            if p2.exists():
-                return p2
-
-    # 自动检测候选路径
-    for candidate in _AUTO_CANDIDATES:
-        if candidate.exists():
-            return candidate
-
-    return None
-
-
-_resolved_dir: Path | None = None
-
-
-def _get_plans_dir() -> Path | None:
-    """惰性解析 + 缓存 plans 目录路径"""
-    global _resolved_dir
-    if _resolved_dir is None:
-        _resolved_dir = resolve_assistant_dir()
-    return _resolved_dir
-
-
-# 向后兼容：保留 ASSISTANT_PLANS_DIR 变量（测试可注入）
-# 实际读取时优先使用 _get_plans_dir()
-_resolved = _get_plans_dir()
-ASSISTANT_PLANS_DIR = _resolved if _resolved is not None else _AUTO_CANDIDATES[-1]
 
 # 测试计划名称模式（自动跳过）
 _SKIP_PLAN_NAMES = re.compile(
@@ -138,57 +73,27 @@ def check_assistant_status() -> dict:
 
     返回：
     - connected: bool — 是否成功连接
-    - plans_dir: str | None — 实际使用的路径
+    - api_url: str — 实际使用的 API 根地址
     - plan_count: int — 可读取的计划数
     - error: str | None — 失败原因
-    - candidates_checked: list[str] — 检测过的候选路径
     """
     result = {
         "connected": False,
-        "plans_dir": None,
+        "api_url": _assistant_api_url(),
         "plan_count": 0,
         "error": None,
-        "candidates_checked": [str(c) for c in _AUTO_CANDIDATES],
     }
-
-    # 检查环境变量
-    env_val = os.environ.get("STUDY_ASSISTANT_DIR") or os.environ.get("STUDY_ASSISTANT_PLANS_DIR")
-    if env_val:
-        result["env_override"] = env_val
-
-    # 检查解析到的目录
-    plans_dir = ASSISTANT_PLANS_DIR
-    result["plans_dir"] = str(plans_dir)
-
-    if not plans_dir.exists():
-        # 尝试描述问题
-        parent = plans_dir
-        while parent != parent.parent:
-            if parent.exists():
-                result["error"] = f"目录不存在: {plans_dir}，但父目录 {parent} 存在"
-                break
-            parent = parent.parent
-        if result["error"] is None:
-            result["error"] = f"目录不存在: {plans_dir}（所有候选路径均无效）"
-        result["hint"] = (
-            "可通过环境变量 STUDY_ASSISTANT_DIR 或 STUDY_ASSISTANT_PLANS_DIR "
-            "指向 study-assistant 的 server/data/learn/plans/ 目录来指定路径。"
-        )
-        return result
-
-    # 尝试读取计划
     try:
-        plans = load_all_plans(use_cache=False)
+        plans = _plans_from_payload(
+            _request_assistant_json("GET", "/study-trace/plans")
+        )
         result["connected"] = True
         result["plan_count"] = len(plans)
         if len(plans) == 0:
-            result["error"] = "目录存在但未找到有效学习计划（可能尚未创建或只有测试数据）"
-            result["hint"] = (
-                "可通过环境变量 STUDY_ASSISTANT_DIR 或 STUDY_ASSISTANT_PLANS_DIR "
-                "指定正确的计划目录。"
-            )
-    except Exception as e:
-        result["error"] = f"读取计划失败: {e}"
+            result["error"] = "Server 可用但未找到有效学习计划"
+    except AssistantWriteError as error:
+        result["error"] = str(error)
+        result["hint"] = "请先启动 study-assistant Server，或设置 STUDY_ASSISTANT_API_URL。"
 
     return result
 
@@ -198,8 +103,92 @@ def check_assistant_status() -> dict:
 _plans_cache: list[dict] | None = None
 
 
+def _normalize_topic(topic: dict) -> dict:
+    """验证并复制 integration DTO，避免上层依赖原始 Topic JSON。"""
+    return {
+        "id": str(topic.get("id", "")),
+        "title": str(topic.get("title", "")),
+        "phaseId": topic.get("phaseId"),
+        "level": topic.get("level", 1),
+        "parentId": topic.get("parentId"),
+        "order": topic.get("order", 0),
+        "detailAvailable": topic.get("detailAvailable") is True,
+        "studied": topic.get("studied") is True,
+        "timeSpentSeconds": topic.get("timeSpentSeconds", 0),
+        "answeredExercises": topic.get("answeredExercises", 0),
+        "correctExercises": topic.get("correctExercises", 0),
+        "incorrectExercises": topic.get("incorrectExercises", 0),
+        "weakPoints": list(topic.get("weakPoints", [])),
+        "timeLog": list(topic.get("timeLog", [])),
+        "mastery": topic.get("mastery"),
+    }
+
+
+def _normalize_plan(plan: dict) -> dict:
+    return {
+        "id": str(plan.get("id", "")),
+        "name": str(plan.get("name", "")),
+        "phases": [dict(phase) for phase in plan.get("phases", [])],
+        "topics": [_normalize_topic(topic) for topic in plan.get("topics", [])],
+        "answeredExercises": plan.get("answeredExercises", 0),
+        "correctExercises": plan.get("correctExercises", 0),
+        "incorrectExercises": plan.get("incorrectExercises", 0),
+    }
+
+
+def _require_theory_contract(payload: dict) -> None:
+    if not isinstance(payload, dict):
+        raise AssistantWriteError("study-assistant 返回格式无效：理论 DTO 不是对象")
+    if payload.get("contractVersion") != STUDY_TRACE_THEORY_CONTRACT_VERSION:
+        raise AssistantWriteError(
+            "study-assistant 理论 DTO 合同版本无效："
+            f"需要 {STUDY_TRACE_THEORY_CONTRACT_VERSION}"
+        )
+
+
+def _plans_from_payload(payload: dict) -> list[dict]:
+    _require_theory_contract(payload)
+    plans = payload.get("plans")
+    if not isinstance(plans, list):
+        raise AssistantWriteError("study-assistant 返回格式无效：缺少 plans")
+    return [
+        _normalize_plan(plan)
+        for plan in plans
+        if isinstance(plan, dict) and _is_real_plan(plan)
+    ]
+
+
+def _plan_from_payload(payload: dict) -> dict:
+    _require_theory_contract(payload)
+    raw = payload.get("plan")
+    if not isinstance(raw, dict):
+        raise AssistantWriteError("study-assistant 返回格式无效：缺少 plan")
+    return _normalize_plan(raw)
+
+
+def verify_theory_references(catalog: dict, plan: dict | None) -> list[str]:
+    """Return catalog topic IDs that are absent from the theory DTO.
+
+    Topic titles are deliberately not considered stable identifiers.
+    """
+    available_ids = {
+        topic.get("id")
+        for topic in (plan or {}).get("topics", [])
+        if isinstance(topic, dict) and isinstance(topic.get("id"), str)
+    }
+    missing: list[str] = []
+    for task in catalog.get("tasks", []) if isinstance(catalog, dict) else []:
+        if not isinstance(task, dict):
+            continue
+        for reference in task.get("theory", []):
+            topic_id = reference.get("topic_id") if isinstance(reference, dict) else None
+            if isinstance(topic_id, str) and topic_id not in available_ids and topic_id not in missing:
+                missing.append(topic_id)
+    return missing
+
+
 def load_all_plans(use_cache: bool = True) -> list[dict]:
-    """读取 study-assistant 所有真实计划
+    """通过 integration API 读取所有真实计划。
 
     use_cache=True 时复用同进程内的缓存（适合单次分析）。
     写入操作后应调用 clear_plans_cache() 刷新。
@@ -207,19 +196,12 @@ def load_all_plans(use_cache: bool = True) -> list[dict]:
     global _plans_cache
     if use_cache and _plans_cache is not None:
         return _plans_cache
-    plans_dir = ASSISTANT_PLANS_DIR
-    if not plans_dir.exists():
+    try:
+        plans = _plans_from_payload(
+            _request_assistant_json("GET", "/study-trace/plans")
+        )
+    except AssistantWriteError:
         return []
-    plans = []
-    for f in sorted(plans_dir.glob("*.json")):
-        if f.name.endswith(".bak"):
-            continue
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            if _is_real_plan(data):
-                plans.append(data)
-        except (json.JSONDecodeError, OSError):
-            continue
     _plans_cache = plans
     return plans
 
@@ -231,14 +213,19 @@ def clear_plans_cache():
 
 
 def load_plan(plan_id: str) -> dict | None:
-    """按 ID 加载某个计划"""
-    f = ASSISTANT_PLANS_DIR / f"{plan_id}.json"
-    if not f.exists():
-        return None
+    """通过 integration API 按 ID 加载计划；不可用或不存在时返回 None。"""
+    plan, _ = load_plan_with_diagnostic(plan_id)
+    return plan
+
+
+def load_plan_with_diagnostic(plan_id: str) -> tuple[dict | None, str | None]:
+    """Load one DTO and retain a diagnostic suitable for execution-card warnings."""
+    plan = urllib.parse.quote(plan_id, safe="")
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
+        payload = _request_assistant_json("GET", f"/study-trace/plans/{plan}")
+        return _plan_from_payload(payload), None
+    except AssistantWriteError as error:
+        return None, str(error)
 
 
 # ── 统计 ──────────────────────────────────────────────
@@ -248,53 +235,41 @@ def get_plan_summary(plan: dict) -> dict:
     topics = plan.get("topics", [])
     phases = plan.get("phases", [])
     total = len(topics)
-    done = sum(1 for t in topics if t.get("done"))
+    studied = sum(1 for t in topics if t.get("studied"))
 
     # 分阶段进度
     phase_progress = []
     for phase in sorted(phases, key=lambda p: p.get("order", 0)):
         phase_id = phase["id"]
         phase_topics = [t for t in topics if t.get("phaseId") == phase_id]
-        phase_done = sum(1 for t in phase_topics if t.get("done"))
+        phase_studied = sum(1 for t in phase_topics if t.get("studied"))
         phase_progress.append({
             "phase_id": phase_id,
             "phase_name": phase.get("name", ""),
             "total": len(phase_topics),
-            "done": phase_done,
-            "pct": round(phase_done / len(phase_topics) * 100, 1) if phase_topics else 0,
+            "studied": phase_studied,
+            "pct": round(phase_studied / len(phase_topics) * 100, 1) if phase_topics else 0,
         })
 
-    # 时间统计（从 timeLog 和 timeSpent 聚合）
+    # 时间统计由 integration DTO 提供，不与 study_trace 总计时相加。
     total_seconds = 0
     topic_time_count = 0
     for t in topics:
-        ts = t.get("timeSpent", 0)
+        ts = t.get("timeSpentSeconds", 0)
         if ts > 0:
             total_seconds += ts
             topic_time_count += 1
     total_hours = round(total_seconds / 3600, 1)
 
-    # 练习统计
-    exercise_total = 0
-    exercise_correct = 0
-    for t in topics:
-        for ex in t.get("exercises", []):
-            if ex.get("userAnswer") is not None:
-                exercise_total += 1
-                if ex.get("correct") is True:
-                    exercise_correct += 1
-    for paper in plan.get("examPapers", []):
-        for result in paper.get("results", []):
-            exercise_total += 1
-            if result.get("correct") is True:
-                exercise_correct += 1
+    exercise_total = plan.get("answeredExercises", 0)
+    exercise_correct = plan.get("correctExercises", 0)
 
     return {
         "id": plan["id"],
         "name": plan["name"],
         "total_topics": total,
-        "done_topics": done,
-        "progress_pct": round(done / total * 100, 1) if total > 0 else 0,
+        "studied_topics": studied,
+        "study_progress_pct": round(studied / total * 100, 1) if total > 0 else 0,
         "phase_progress": phase_progress,
         "total_hours": total_hours,
         "topics_with_time": topic_time_count,
@@ -316,7 +291,7 @@ def get_all_summaries(plans: list[dict] | None = None) -> list[dict]:
 def get_exercise_stats(plans: list[dict] | None = None) -> dict:
     """从 study-assistant 读取所有练习题统计
 
-    遍历所有计划的练习题（知识点级 + 组卷级），统计：
+    聚合 integration API 已计算的知识点级与组卷级答题统计：
     - total: 已作答（有 userAnswer）的练习题数
     - correct: 其中正确的题数
     - rate: 正确率（百分比）
@@ -335,24 +310,10 @@ def get_exercise_stats(plans: list[dict] | None = None) -> dict:
 
     for plan in plans:
         plan_name = plan.get("name", "未命名")
-        plan_answered = 0
-        plan_correct = 0
-        for topic in plan.get("topics", []):
-            for ex in topic.get("exercises", []):
-                if ex.get("userAnswer") is not None:
-                    total += 1
-                    plan_answered += 1
-                    if ex.get("correct") is True:
-                        correct += 1
-                        plan_correct += 1
-        # 组卷（exam papers）里的作答记录
-        for paper in plan.get("examPapers", []):
-            for result in paper.get("results", []):
-                total += 1
-                plan_answered += 1
-                if result.get("correct") is True:
-                    correct += 1
-                    plan_correct += 1
+        plan_answered = plan.get("answeredExercises", 0)
+        plan_correct = plan.get("correctExercises", 0)
+        total += plan_answered
+        correct += plan_correct
         if plan_answered > 0:
             plans_contrib[plan_name] = plan_answered
             by_plan[plan_name] = {
@@ -437,7 +398,7 @@ def match_topic(content: str, plans: list[dict] | None = None, plan_id: str | No
                     "plan_id": plan["id"],
                     "topic_id": topic["id"],
                     "topic_title": title,
-                    "topic_done": topic.get("done", False),
+                    "topic_studied": topic.get("studied", False),
                     "score": round(score, 2),
                 }
 
@@ -447,7 +408,7 @@ def match_topic(content: str, plans: list[dict] | None = None, plan_id: str | No
     return best_match
 
 
-# ── 写入（统一通过 study-assistant Server）────────────
+# ── 显式写入（统一通过 study-assistant Server）────────
 
 def _assistant_api_url() -> str:
     configured = os.environ.get(_ASSISTANT_API_URL_ENV, "").strip()
@@ -460,11 +421,16 @@ def _topic_api_path(plan_id: str, topic_id: str, suffix: str = "") -> str:
     return f"/plans/{plan}/topics/{topic}{suffix}"
 
 
-def _request_assistant_json(method: str, api_path: str, payload: dict) -> dict:
+def _request_assistant_json(
+    method: str, api_path: str, payload: dict | None = None
+) -> dict:
     """调用本机 study-assistant API；失败时给出可操作的错误。"""
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         _assistant_api_url() + api_path,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        data=data,
         headers={"Content-Type": "application/json"},
         method=method,
     )
@@ -479,7 +445,7 @@ def _request_assistant_json(method: str, api_path: str, payload: dict) -> dict:
         except OSError:
             detail = ""
         raise AssistantWriteError(
-            f"study-assistant 写入失败（HTTP {error.code}）: {detail or error.reason}",
+            f"study-assistant 请求失败（HTTP {error.code}）: {detail or error.reason}",
             status_code=error.code,
         ) from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
@@ -505,13 +471,13 @@ def _find_topic(plan_id: str, topic_id: str) -> dict | None:
 
 
 def mark_topic_done(plan_id: str, topic_id: str) -> bool:
-    """通过 Server 标记知识点为已完成，保留复习状态等写入契约。"""
+    """通过 Server 显式标记知识点为已学习（不是已掌握）。"""
     topic = _find_topic(plan_id, topic_id)
-    if topic is None or topic.get("done") is True:
+    if topic is None or topic.get("studied") is True:
         return False
     try:
         _request_assistant_json(
-            "PUT", _topic_api_path(plan_id, topic_id), {"done": True}
+            "PUT", "/learn" + _topic_api_path(plan_id, topic_id), {"done": True}
         )
     except AssistantWriteError as error:
         if error.status_code == 404:
@@ -522,29 +488,24 @@ def mark_topic_done(plan_id: str, topic_id: str) -> bool:
 
 
 def add_weak_point(plan_id: str, topic_id: str, point: str) -> bool:
-    """通过 Server 追加薄弱点。"""
+    """通过 Server 显式追加薄弱点。"""
     if not isinstance(point, str) or not point.strip():
         return False
     normalized = point.strip()
     topic = _find_topic(plan_id, topic_id)
     if topic is None or normalized in topic.get("weakPoints", []):
         return False
-    try:
-        result = _request_assistant_json(
-            "POST",
-            _topic_api_path(plan_id, topic_id, "/weak-points"),
-            {"point": normalized},
-        )
-    except AssistantWriteError as error:
-        if error.status_code == 404:
-            return False
-        raise
+    result = _request_assistant_json(
+        "POST",
+        "/learn" + _topic_api_path(plan_id, topic_id, "/weak-points"),
+        {"point": normalized},
+    )
     clear_plans_cache()
     return result.get("changed") is not False
 
 
 def update_time_spent(plan_id: str, topic_id: str, seconds: int) -> bool:
-    """通过 Server 累加学习时间（秒）。"""
+    """通过 Server 显式累加理论学习时间（秒）。"""
     if (
         isinstance(seconds, bool)
         or not isinstance(seconds, (int, float))
@@ -556,7 +517,7 @@ def update_time_spent(plan_id: str, topic_id: str, seconds: int) -> bool:
         return False
     try:
         _request_assistant_json(
-            "POST", _topic_api_path(plan_id, topic_id, "/time"), {"seconds": seconds}
+            "POST", "/learn" + _topic_api_path(plan_id, topic_id, "/time"), {"seconds": seconds}
         )
     except AssistantWriteError as error:
         if error.status_code == 404:
@@ -616,7 +577,7 @@ def get_time_log_stats(plans: list[dict] | None = None) -> dict:
     """聚合所有计划的时间日志（timeLog）
 
     返回：
-    - total_seconds: 所有知识点的 timeSpent 总和
+    - total_seconds: 所有知识点的 timeSpentSeconds 总和
     - total_hours: 总小时数
     - daily: {date: seconds} 按天聚合
     - per_plan: {plan_name: {total_seconds, total_hours}}
@@ -634,7 +595,7 @@ def get_time_log_stats(plans: list[dict] | None = None) -> dict:
         plan_name = plan.get("name", "")
         plan_seconds = 0
         for topic in plan.get("topics", []):
-            ts = topic.get("timeSpent", 0)
+            ts = topic.get("timeSpentSeconds", 0)
             total_seconds += ts
             plan_seconds += ts
             # 聚合 timeLog
@@ -673,7 +634,7 @@ def get_time_log_stats(plans: list[dict] | None = None) -> dict:
 def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None, compact: bool = False) -> str:
     """将计划列表格式化为可读文本（含阶段分组和时间统计）
 
-    compact=True 时只展示有进度（done=True 或 timeSpent > 0）的话题，
+    compact=True 时只展示已学习或已有理论计时的话题，
     无进度的阶段和话题折叠不显示。适用于周报等需要精简的场景。
     """
     if plans is None:
@@ -689,19 +650,19 @@ def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None
         summary = get_plan_summary(plan)
         name = plan.get("name", "未命名计划")
         total = summary["total_topics"]
-        done = summary["done_topics"]
-        pct = summary["progress_pct"]
+        studied = summary["studied_topics"]
+        pct = summary["study_progress_pct"]
         total_h = summary["total_hours"]
 
-        if done == total:
+        if studied == total:
             flag = "🎉"
-        elif done > 0:
+        elif studied > 0:
             flag = "🔥"
         else:
             flag = "⏸️"
 
         lines.append(f"📚 {name}")
-        lines.append(f"   知识点: {done}/{total} ({pct}%) {flag}")
+        lines.append(f"   已学习知识点: {studied}/{total} ({pct}%) {flag}")
         if total_h > 0:
             lines.append(f"   累计学习: {total_h}h")
 
@@ -725,26 +686,26 @@ def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None
                 phase_topics = [t for t in topics if t.get("phaseId") == phase_id]
                 if not phase_topics:
                     continue
-                phase_done = sum(1 for t in phase_topics if t.get("done"))
-                phase_pct = round(phase_done / len(phase_topics) * 100, 1) if phase_topics else 0
-                phase_h = sum(t.get("timeSpent", 0) for t in phase_topics) / 3600
+                phase_studied = sum(1 for t in phase_topics if t.get("studied"))
+                phase_pct = round(phase_studied / len(phase_topics) * 100, 1) if phase_topics else 0
+                phase_h = sum(t.get("timeSpentSeconds", 0) for t in phase_topics) / 3600
                 phase_h_str = f" {phase_h:.1f}h" if phase_h > 0 else ""
 
                 if compact:
                     # compact 模式：只展示有进度的话题
-                    active_topics = [t for t in phase_topics if t.get("done") or t.get("timeSpent", 0) > 0]
+                    active_topics = [t for t in phase_topics if t.get("studied") or t.get("timeSpentSeconds", 0) > 0]
                     if not active_topics:
                         continue  # 本阶段无活跃话题，整段折叠
-                    active_done = sum(1 for t in active_topics if t.get("done"))
-                    active_pct = round(active_done / len(active_topics) * 100, 1)
-                    lines.append(f"\n  ── {phase_name} ({active_done}/{len(active_topics)} {active_pct}%){phase_h_str} ──")
+                    active_studied = sum(1 for t in active_topics if t.get("studied"))
+                    active_pct = round(active_studied / len(active_topics) * 100, 1)
+                    lines.append(f"\n  ── {phase_name} ({active_studied}/{len(active_topics)} {active_pct}%){phase_h_str} ──")
 
                     # 根节点
                     root_topics = [t for t in active_topics if t.get("level", 1) == 1]
                     for rt in sorted(root_topics, key=lambda x: x.get("order", 0)):
                         _format_topic_tree(lines, rt, active_topics, matched, indent=2)
                 else:
-                    lines.append(f"\n  ── {phase_name} ({phase_done}/{len(phase_topics)} {phase_pct}%){phase_h_str} ──")
+                    lines.append(f"\n  ── {phase_name} ({phase_studied}/{len(phase_topics)} {phase_pct}%){phase_h_str} ──")
 
                     # 根节点
                     root_topics = [t for t in phase_topics if t.get("level", 1) == 1]
@@ -753,7 +714,7 @@ def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None
         else:
             # 无阶段定义：按 level 分组
             if compact:
-                active_topics = [t for t in topics if t.get("done") or t.get("timeSpent", 0) > 0]
+                active_topics = [t for t in topics if t.get("studied") or t.get("timeSpentSeconds", 0) > 0]
                 if not active_topics:
                     continue
                 root_topics = [t for t in active_topics if t.get("level", 1) == 1]
@@ -769,8 +730,8 @@ def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None
     # 匹配状态
     if matched:
         lines.append(f"📍 当前匹配: [{matched['plan_name']}] {matched['topic_title']}")
-        if matched["topic_done"]:
-            lines.append("  状态: ✅ 已完成")
+        if matched["topic_studied"]:
+            lines.append("  状态: ✅ 已学习")
         else:
             lines.append("  状态: ⬜ 学习中")
         lines.append("")
@@ -781,13 +742,13 @@ def format_syllabus(plans: list[dict] | None = None, matched: dict | None = None
 def _format_topic_tree(lines: list, node: dict, all_topics: list,
                        matched: dict | None, indent: int):
     """递归格式化知识点树（含时间、薄弱点、前置依赖等信息）"""
-    status = "✅" if node.get("done") else "⬜"
+    status = "✅" if node.get("studied") else "⬜"
     prefix = "  " * indent
     title = node.get("title", "?")
     marker = " ← 当前" if (matched and node["id"] == matched.get("topic_id")) else ""
 
     # 时间信息
-    ts = node.get("timeSpent", 0)
+    ts = node.get("timeSpentSeconds", 0)
     time_str = f" [{ts // 60}min]" if ts >= 60 else f" [{ts}s]" if ts > 0 else ""
 
     # 薄弱点
@@ -795,10 +756,9 @@ def _format_topic_tree(lines: list, node: dict, all_topics: list,
     wp_str = f" ⚠️{len(wp)}薄弱" if wp else ""
 
     # 练习
-    exercises = node.get("exercises", [])
-    answered = [e for e in exercises if e.get("userAnswer") is not None]
-    correct = sum(1 for e in answered if e.get("correct") is True)
-    ex_str = f" 📝{correct}/{len(answered)}" if answered else ""
+    answered = node.get("answeredExercises", 0)
+    correct = node.get("correctExercises", 0)
+    ex_str = f" 📝{correct}/{answered}" if answered else ""
 
     lines.append(f"{prefix}{status} {title}{time_str}{wp_str}{ex_str}{marker}")
 

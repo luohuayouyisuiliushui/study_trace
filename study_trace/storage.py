@@ -15,9 +15,6 @@ study_trace.storage - 数据存储层
       "blocks": [1, 2, 4],           // 完成的学习块编号
       "content": "学习内容",
       "category": "理论 | 编码 | 刷题 | 复习 | 项目 | 面试准备",
-      "stuck_point": "卡住的问题",
-      "next_start": "明天的起点",
-      "status": "流畅 | 一般 | 吃力 | 不想学",
       // 扩展字段（v1 可选，向后兼容）：
       "mastery": 3,                  // 自评掌握度 1-5
       "material_type": ["教材/文档", "视频教程"],  // 学习材料类型（多选数组）
@@ -28,16 +25,19 @@ study_trace.storage - 数据存储层
       // 低负担估时校准字段（可选）：
       "v7_task_ref": "phase-2/wk-05",  // v7 计划任务引用（不替代 plan_id）
       "estimate_minutes": 120,       // 预估所需分钟数（用于时间校准）
-      "must_status": "done | partial | deferred | blocked | \"\"",  // Must 结果判定
+      "outcome": "done | partial | deferred | blocked",  // 本次任务结果
       "variance_reason": "低估了调试时间",  // 估时偏差原因（自由文本）
       // 任务模式与支持层级（可选）：
       "task_mode": "稳固 | 挑战",         // 任务难度/强度倾向
       "support_level": "独立 | 查文档 | 与 AI 协作",  // 完成时的自主程度
-      // STATUS.md 同步字段（可选）：
-      "status_green": "最后一个可运行 commit",    // Green 字段
-      "status_must": "明天必须完成的任务",          // Must 字段（明日规划）
-      "status_should": "明天应该做的",             // Should 字段
-      "status_could": "明天可选的",                // Could 字段
+      // 任务闭环字段（可选）：
+      "task_id": "phase2-t0-01",
+      "checkpoint_id": "phase2-t0-01-cp01",
+      "checkpoint_results": {"phase2-t0-01-cp01": "done"},
+      "outcome_summary": "实际完成内容",
+      "evidence": ["C:/VMs/Shared/work/.../evidence/output.txt"],
+      "blocker": "阻塞原因",
+      "next_checkpoint": "phase2-t0-01-cp02",
       // 休息日字段：
       "rest_reason": "休息原因",
       // 公共字段：
@@ -165,17 +165,19 @@ BLOCK_NAMES = {
 # 允许的最大块编号（可在此扩充分配自定义块）
 MAX_BLOCK = 12
 
-STATUS_OPTIONS = ["流畅", "一般", "吃力", "不想学"]
 CATEGORY_OPTIONS = ["理论", "编码", "刷题", "复习", "项目", "面试准备"]
 
-# 新增：Must 结果判定枚举（显式判定，不靠 Done 空/非空推断）
-MUST_STATUS_OPTIONS = ["done", "partial", "deferred", "blocked", ""]
+# 任务结果必须显式记录，不从文本或文件时间推断。
+OUTCOME_OPTIONS = ["done", "partial", "deferred", "blocked"]
 
 # 任务模式：用户选择的日型倾向
 TASK_MODE_OPTIONS = ["稳固", "挑战"]
 
 # 支持层级：完成该记录时的自主程度
 SUPPORT_LEVEL_OPTIONS = ["独立", "查文档", "与 AI 协作"]
+CONFIRMED_CLOSEOUT_AUTHORITY = "confirmed_closeout_v1"
+CONFIRMED_TASK_AUTHORITY = "confirmed_closeout_v2"
+LEGACY_AUTHORITY = "legacy_unverified"
 
 # 新增：学习材料类型（Phase 1 字段扩展）
 MATERIAL_OPTIONS = [
@@ -203,7 +205,7 @@ ACTION_OPTIONS = [
     "整理笔记",
 ]
 
-# 新增：自评掌握度（1-5，替代/补充 status 的量化维度）
+# 自评掌握度（1-5）
 MASTERY_OPTIONS = {
     1: "★☆☆☆☆ 几乎没懂",
     2: "★★☆☆☆ 大概理解",
@@ -325,13 +327,12 @@ def upgrade(raw: dict) -> dict:
             r.setdefault("content", "")
             r.setdefault("category", "")
             r.setdefault("stuck_point", "无")
-            r.setdefault("status", "")
             r.setdefault("rest_reason", "")
             r.setdefault("notes", "")
             # v1 新增可选字段（安全缺省）
             r.setdefault("v7_task_ref", None)
             r.setdefault("estimate_minutes", None)
-            r.setdefault("must_status", "")
+            r.setdefault("outcome", None)
             r.setdefault("variance_reason", None)
             r.setdefault("task_mode", None)
             r.setdefault("support_level", None)
@@ -533,8 +534,7 @@ def _release_write_lock(handle):
 
 # ── 数据校验 ──────────────────────────────────────────
 
-VALID_STATUSES = set(STATUS_OPTIONS) | {"", "未记录"}
-VALID_TYPES = {"study", "rest"}
+VALID_TYPES = {"study", "rest", "review", "record_correction", "closeout_revocation"}
 
 
 def _is_finite_number(value) -> bool:
@@ -586,7 +586,7 @@ def validate_record(record: dict, index: int | None = None) -> list[str]:
 
     t = record.get("type")
     if t not in VALID_TYPES:
-        issues.append(f"{prefix}type 应为 study/rest，收到 {t!r}")
+        issues.append(f"{prefix}type 应为 study/rest/review，收到 {t!r}")
 
     date = record.get("date")
     if not isinstance(date, str) or not date:
@@ -597,11 +597,53 @@ def validate_record(record: dict, index: int | None = None) -> list[str]:
         except ValueError:
             issues.append(f"{prefix}date 必须为 YYYY-MM-DD，收到 {date!r}")
 
-    if t == "study":
-        status = record.get("status")
-        if status is not None and (not isinstance(status, str) or status not in VALID_STATUSES):
-            issues.append(f"{prefix}status 值无效: {status!r}")
-
+    if t in {"record_correction", "closeout_revocation"}:
+        expected = (
+            "confirmed_correction_v1" if t == "record_correction"
+            else "confirmed_revocation_v1"
+        )
+        if record.get("authority") != expected:
+            issues.append(f"{prefix}audit authority 无效")
+        for field in ("record_id", "target_record_id", "reason"):
+            if not isinstance(record.get(field), str) or not record[field].strip():
+                issues.append(f"{prefix}audit 缺少非空 {field}")
+        if t == "record_correction" and not isinstance(record.get("changes"), dict):
+            issues.append(f"{prefix}correction changes 必须是对象")
+    elif t == "study":
+        authority = record.get("authority")
+        if authority is not None and authority not in {
+            CONFIRMED_CLOSEOUT_AUTHORITY,
+            CONFIRMED_TASK_AUTHORITY,
+            LEGACY_AUTHORITY,
+        }:
+            issues.append(f"{prefix}study authority 无效: {authority!r}")
+        if authority == CONFIRMED_TASK_AUTHORITY:
+            if record.get("record_schema") != "task-attempt-v2":
+                issues.append(f"{prefix}v2 study record_schema 无效")
+            if record.get("execution_model") != "task-capability-v1":
+                issues.append(f"{prefix}v2 study execution_model 无效")
+            revision = record.get("task_revision")
+            if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                issues.append(f"{prefix}v2 study task_revision 必须是正整数")
+            for field in ("action_id", "catalog_revision"):
+                if not isinstance(record.get(field), str) or not record[field].strip():
+                    issues.append(f"{prefix}v2 study 缺少非空 {field}")
+            if record.get("theory_result") not in {"passed", "not_passed"}:
+                issues.append(f"{prefix}v2 study theory_result 无效")
+            if record.get("practice_result") not in {"passed", "failed", "partial"}:
+                issues.append(f"{prefix}v2 study practice_result 无效")
+            if record.get("evidence_level") not in {
+                "unverified",
+                "supported",
+                "independent",
+            }:
+                issues.append(f"{prefix}v2 study evidence_level 无效")
+            if not isinstance(record.get("generative_help_used"), bool):
+                issues.append(f"{prefix}v2 study generative_help_used 必须是布尔值")
+            if not isinstance(record.get("evidence_facts"), dict):
+                issues.append(f"{prefix}v2 study evidence_facts 必须是对象")
+            if record.get("checkpoint_id") or record.get("checkpoint_results"):
+                issues.append(f"{prefix}v2 study 不允许 checkpoint 完成字段")
         dh = record.get("duration_hours")
         if dh is not None and (not _is_finite_number(dh) or dh < 0):
             issues.append(f"{prefix}duration_hours 无效: {dh!r}")
@@ -648,12 +690,12 @@ def validate_record(record: dict, index: int | None = None) -> list[str]:
         ):
             issues.append(f"{prefix}exercise_correct 不能大于 exercise_total")
 
-        must_status = record.get("must_status")
-        if must_status is not None and (
-            not isinstance(must_status, str) or must_status not in MUST_STATUS_OPTIONS
+        outcome = record.get("outcome")
+        if outcome is not None and (
+            not isinstance(outcome, str) or outcome not in OUTCOME_OPTIONS
         ):
             issues.append(
-                f"{prefix}must_status 值无效: {must_status!r}，应为 {MUST_STATUS_OPTIONS}"
+                f"{prefix}outcome 值无效: {outcome!r}，应为 {OUTCOME_OPTIONS}"
             )
 
         task_mode = record.get("task_mode")
@@ -670,6 +712,42 @@ def validate_record(record: dict, index: int | None = None) -> list[str]:
 
         _validate_optional_tags(record, "material_type", MATERIAL_OPTIONS, issues, prefix)
         _validate_optional_tags(record, "action_type", ACTION_OPTIONS, issues, prefix)
+    elif t == "review":
+        review_authority = record.get("authority")
+        if review_authority not in {"confirmed_review_v1", "confirmed_review_v2"}:
+            issues.append(f"{prefix}review authority 无效")
+        allowed_results = (
+            {"passed", "failed", "partial", "deferred"}
+            if review_authority == "confirmed_review_v2"
+            else {"passed", "failed"}
+        )
+        if record.get("result") not in allowed_results:
+            issues.append(f"{prefix}review result 无效")
+        interval = record.get("interval_days")
+        if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
+            issues.append(f"{prefix}review interval_days 必须是正整数")
+        required_fields = ["record_id", "source_record_id", "task_id"]
+        if review_authority == "confirmed_review_v2":
+            required_fields.extend(["action_id", "dimension", "action_kind"])
+            if record.get("record_schema") != "task-review-v2":
+                issues.append(f"{prefix}v2 review record_schema 无效")
+            if record.get("dimension") not in {"theory", "practice"}:
+                issues.append(f"{prefix}v2 review dimension 无效")
+            if record.get("action_kind") not in {"review", "reinforcement"}:
+                issues.append(f"{prefix}v2 review action_kind 无效")
+            stage = record.get("stage")
+            if isinstance(stage, bool) or not isinstance(stage, int) or stage < 0:
+                issues.append(f"{prefix}v2 review stage 必须是非负整数")
+            revision = record.get("task_revision")
+            if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                issues.append(f"{prefix}v2 review task_revision 必须是正整数")
+            if record.get("checkpoint_id"):
+                issues.append(f"{prefix}v2 review 不允许 checkpoint_id")
+        else:
+            required_fields.append("checkpoint_id")
+        for field in required_fields:
+            if not isinstance(record.get(field), str) or not record[field].strip():
+                issues.append(f"{prefix}review 缺少非空 {field}")
 
     for field in (
         "weekday",
@@ -680,20 +758,57 @@ def validate_record(record: dict, index: int | None = None) -> list[str]:
         "plan_id",
         "stuck_point",
         "next_start",
+        "task_id",
+        "checkpoint_id",
         "v7_task_ref",
         "variance_reason",
-        "status_done",
-        "status_green",
-        "status_blocked",
-        "status_next",
-        "status_must",
-        "status_should",
-        "status_could",
+        "outcome_summary",
+        "blocker",
+        "next_checkpoint",
+        "theory_notes",
+        "joplin_note_id",
+        "session_id",
         "rest_reason",
         "notes",
         "duration_source",
+        "authority",
+        "source_record_id",
+        "record_schema",
+        "catalog_revision",
+        "execution_model",
+        "action_id",
+        "focus_step_id",
+        "attempt_kind",
+        "theory_result",
+        "practice_result",
+        "evidence_level",
+        "next_action",
+        "prediction",
+        "observation",
+        "conclusion",
+        "dimension",
+        "action_kind",
     ):
         _validate_optional_text(record, field, issues, prefix)
+
+    evidence = record.get("evidence")
+    if evidence is not None and (
+        not isinstance(evidence, list)
+        or any(not isinstance(item, str) for item in evidence)
+    ):
+        issues.append(f"{prefix}evidence 必须是字符串数组")
+    if t == "review" and (not isinstance(evidence, list) or not evidence):
+        issues.append(f"{prefix}review evidence 不能为空")
+
+    checkpoint_results = record.get("checkpoint_results")
+    if checkpoint_results is not None:
+        if not isinstance(checkpoint_results, dict):
+            issues.append(f"{prefix}checkpoint_results 必须是对象")
+        else:
+            for checkpoint_id, result in checkpoint_results.items():
+                if not isinstance(checkpoint_id, str) or result not in OUTCOME_OPTIONS:
+                    issues.append(f"{prefix}checkpoint_results 包含无效条目")
+                    break
 
     if issues:
         _log(f"数据校验警告: {'; '.join(issues)}")
@@ -740,9 +855,9 @@ def add_record(
     record: dict,
     *,
     record_date: str | None = None,
-    sync_status: bool = True,
+    expected_version: str | None = None,
 ):
-    """追加一条记录，并可指定日期或跳过外部 STATUS.md 同步。"""
+    """追加一条记录，并可指定记录日期。"""
     now = datetime.datetime.now()
     if record_date is None:
         date_value = now.date()
@@ -754,7 +869,12 @@ def add_record(
         except ValueError as exc:
             raise ValueError("record_date 必须是 YYYY-MM-DD 日期") from exc
 
-    r = record.copy()  # 不修改调用者传入的字典
+    if record.get("type", "study") == "study":
+        from study_trace.study_record import normalize_study_record
+
+        r = normalize_study_record(record)
+    else:
+        r = record.copy()  # 不修改调用者传入的字典
     r["date"] = date_value.isoformat()
     r["weekday"] = WEEKDAY_CN[date_value.weekday()]
     r["created_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -763,15 +883,114 @@ def add_record(
     lock_token = _acquire_write_lock()
     try:
         records = load_all()
+        if expected_version is not None:
+            from study_trace.versioning import require_if_match, value_etag
+
+            require_if_match(expected_version, value_etag(records))
+        if r.get("type") == "review":
+            if r.get("authority") == "confirmed_review_v2":
+                duplicate_review = any(
+                    isinstance(existing, dict)
+                    and existing.get("type") == "review"
+                    and existing.get("authority") == "confirmed_review_v2"
+                    and existing.get("action_id") == r.get("action_id")
+                    and existing.get("date") == r.get("date")
+                    for existing in records
+                )
+                duplicate_label = r.get("action_id")
+            else:
+                duplicate_review = any(
+                    isinstance(existing, dict)
+                    and existing.get("type") == "review"
+                    and existing.get("authority") != "confirmed_review_v2"
+                    and existing.get("source_record_id") == r.get("source_record_id")
+                    and existing.get("interval_days") == r.get("interval_days")
+                    for existing in records
+                )
+                duplicate_label = (
+                    f"{r.get('source_record_id')} / {r.get('interval_days')}"
+                )
+            if duplicate_review:
+                raise ValueError(f"复习记录已存在: {duplicate_label}")
+        session_id = r.get("session_id")
+        if session_id and any(
+            existing.get("session_id") == session_id
+            for existing in records
+            if isinstance(existing, dict)
+        ):
+            raise ValueError(f"计时会话已使用: {session_id}")
         records.insert(0, r)  # 新记录插到最前面
         _validate_records_for_save(records)
         _save_all_while_locked(records)
     finally:
         _release_write_lock(lock_token)
+    return r
 
-    # 同步到 STATUS.md（失败不影响主流程）。
-    if sync_status:
-        _sync_status_md(r)
+
+def record_authority(record: dict) -> str:
+    """Return the only practice authority states without mutating old records."""
+    if isinstance(record, dict) and record.get("authority") in {
+        CONFIRMED_CLOSEOUT_AUTHORITY,
+        CONFIRMED_TASK_AUTHORITY,
+    }:
+        return str(record["authority"])
+    return LEGACY_AUTHORITY
+
+
+
+def migrate_legacy_fields() -> dict:
+    """Back up and remove fields retired by the checkpoint record model.
+
+    The migration is idempotent. Legacy Green text is preserved in the
+    evidence list for history, but it is not automatically trusted as a file.
+    """
+    if not DATA_FILE.exists():
+        return {"changed": False, "records": 0, "backup": None}
+    records = load_all()
+    changed = 0
+    legacy_fields = {
+        "status",
+        "status_done", "status_green", "status_blocked", "status_next",
+        "status_must", "status_should", "status_could", "must_status",
+    }
+    backup = DATA_DIR / "study_log.pre-legacy-migration.json"
+    for record in records:
+        record_changed = False
+        if (
+            record.get("type", "study") == "study"
+            and record.get("authority") not in {
+                CONFIRMED_CLOSEOUT_AUTHORITY,
+                CONFIRMED_TASK_AUTHORITY,
+                LEGACY_AUTHORITY,
+            }
+        ):
+            record["authority"] = LEGACY_AUTHORITY
+            record_changed = True
+        if not any(field in record for field in legacy_fields):
+            if record_changed:
+                changed += 1
+            continue
+        if record.get("outcome") not in OUTCOME_OPTIONS:
+            legacy_outcome = record.get("must_status")
+            if legacy_outcome in OUTCOME_OPTIONS:
+                record["outcome"] = legacy_outcome
+        if not record.get("outcome_summary") and record.get("status_done"):
+            record["outcome_summary"] = record["status_done"]
+        if not record.get("evidence") and record.get("status_green"):
+            record["evidence"] = [record["status_green"]]
+        if not record.get("blocker") and record.get("status_blocked"):
+            record["blocker"] = record["status_blocked"]
+        if not record.get("next_checkpoint") and record.get("status_next"):
+            record["next_checkpoint"] = record["status_next"]
+        for field in legacy_fields:
+            record.pop(field, None)
+        changed += 1
+    if not changed:
+        return {"changed": False, "records": 0, "backup": str(backup) if backup.exists() else None}
+    if not backup.exists():
+        shutil.copy2(DATA_FILE, backup)
+    save_all(records)
+    return {"changed": True, "records": changed, "backup": str(backup)}
 
 
 def write_marker():
@@ -781,7 +1000,7 @@ def write_marker():
         "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
         "date": now.strftime("%Y-%m-%d"),
         "source": "python_app",
-        "status": "pending",
+        "state": "pending",
     }
     MARKER_FILE.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(MARKER_FILE, json.dumps(marker, ensure_ascii=False, indent=2))
@@ -896,31 +1115,34 @@ def _format_daily_log_record(record: dict) -> str:
         )
         return "\n".join(lines)
 
+    from study_trace.study_record import daily_log_projection
+
+    facts = daily_log_projection(record)
     lines.extend(
         [
-            f"- **今日总学习时长：** {_daily_log_duration(record.get('duration_hours'))}",
-            f"- **完成的学习块：** {_daily_log_blocks(record.get('blocks'))}",
-            f"- **主要学习内容：** {_daily_log_text(record.get('content'))}",
-            f"- **今天属于：** {_daily_log_text(record.get('category'))}",
-            f"- **卡住的问题：** {_daily_log_text(record.get('stuck_point'), '无')}",
-            f"- **今天的\"下次起点\"：** {_daily_log_text(record.get('next_start'))}",
-            f"- **学习状态：** {_daily_log_text(record.get('status'))}",
+            f"- **今日总学习时长：** {_daily_log_duration(facts.get('duration_hours'))}",
+            f"- **完成的学习块：** {_daily_log_blocks(facts.get('blocks'))}",
+            f"- **主要学习内容：** {_daily_log_text(facts.get('content'))}",
+            f"- **今天属于：** {_daily_log_text(facts.get('category'))}",
+            f"- **卡住的问题：** {_daily_log_text(facts.get('stuck_point'), '无')}",
+            f"- **今天的\"下次起点\"：** {_daily_log_text(facts.get('next_start'))}",
+            f"- **本次结果：** {_daily_log_text(facts.get('outcome'))}",
         ]
     )
 
-    done = _daily_log_text(record.get("status_done"), "")
+    done = _daily_log_text(facts.get("outcome_summary"), "")
     if done:
         lines.append(f"- **今日实际完成：** {done}")
-    green = _daily_log_text(record.get("status_green"), "")
-    if green:
-        lines.append(f"- **可运行证据：** {green}")
-    task_mode = record.get("task_mode")
+    evidence = facts.get("evidence")
+    if isinstance(evidence, list) and evidence:
+        lines.append(f"- **可运行证据：** {_daily_log_text('；'.join(evidence), '')}")
+    task_mode = facts.get("task_mode")
     if task_mode:
         lines.append(f"- **任务模式：** {task_mode}")
-    support_level = record.get("support_level")
+    support_level = facts.get("support_level")
     if support_level:
         lines.append(f"- **支持层级：** {support_level}")
-    lines.append(f"- **备注：** {_daily_log_text(record.get('notes'), '无')}")
+    lines.append(f"- **备注：** {_daily_log_text(facts.get('notes'), '无')}")
     return "\n".join(lines)
 
 
@@ -928,6 +1150,7 @@ def _render_daily_log(records: list[dict]) -> str:
     entries = [
         _format_daily_log_record(record)
         for record in sorted(records, key=_daily_log_sort_key, reverse=True)
+        if record.get("type") in {"study", "rest"}
     ]
     body = "\n\n---\n\n".join(entries) if entries else "暂无学习记录。"
     return f"{_DAILY_LOG_HEADER}\n\n---\n\n{body}\n"
@@ -957,68 +1180,3 @@ def sync_daily_log(records: list[dict] | None = None) -> bool:
         _log(f"每日学习日志刷新失败（已忽略）: {error}")
         return False
     return True
-
-
-def _sync_status_md(record: dict):
-    """将记录中的 STATUS 相关字段同步到 STATUS.md 文件。
-
-    映射规则：
-    - content   → Done（今天实际完成了什么）
-    - stuck_point → Blocked（卡住的问题）
-    - next_start  → Next（下次起点）
-    - status_green → Green（最后一个可运行版本）
-    - status_must → Must（明日必做 → 写入明天日期条目）
-    - status_should → Should（明日应做 → 写入明天日期条目）
-    - status_could → Could（明日可选 → 写入明天日期条目）
-
-    失败静默跳过，不影响主流程。
-    """
-    if record.get("type") != "study":
-        return  # 休息日不同步
-
-    try:
-        from study_trace.status_md import (
-            get_status_path, write_today_review, write_tomorrow_plan,
-        )
-    except ImportError:
-        return
-
-    status_path = get_status_path()
-    if status_path is None:
-        return  # STATUS.md 不可用，静默跳过
-
-    try:
-        # ── 今日收尾 ──
-        # 优先使用 STATUS 专属字段，回退到 study_trace 通用字段
-        done = record.get("status_done", "") or record.get("content", "")
-        green = record.get("status_green", "")
-        blocked = record.get("status_blocked", "") or record.get("stuck_point", "").strip()
-        if blocked in ("无", "无记录", ""):
-            blocked = "无"
-        next_start = record.get("status_next", "") or record.get("next_start", "")
-
-        if done or green or blocked or next_start:
-            write_today_review(
-                done=done,
-                green=green,
-                blocked=blocked,
-                next_start=next_start,
-                path=status_path,
-                date_str=record.get("date"),
-            )
-
-        # ── 明日规划 ──
-        must = record.get("status_must", "")
-        should_val = record.get("status_should", "")
-        could = record.get("status_could", "")
-
-        if must or should_val or could:
-            write_tomorrow_plan(
-                must=must,
-                should=should_val,
-                could=could,
-                path=status_path,
-                base_date=record.get("date"),
-            )
-    except Exception as e:
-        _log(f"STATUS.md 同步失败（已忽略）: {e}")
