@@ -95,3 +95,22 @@ Fresh verification after the follow-up fixes:
 - `npm run build` - passed
 - `npm audit` - 0 vulnerabilities
 - `python -m pytest -q tests/test_web_exports.py tests/test_web_security.py tests/test_web_cli_parity.py tests/test_web_maintenance.py tests/test_web_closeout.py` - 40 passed
+
+## Review Follow-up Evidence
+
+- Optional blank guided numeric answers now require the explicit `跳过` action;
+  the focused regression test passes.
+- Guided-checkin and revocation mutation handlers now apply the returned ETag
+  before refreshing stale resource state.
+- Removed the unused records route save-action parameter.
+
+Fresh full verification after these changes:
+
+- `npm run lint` - passed
+- `npm run test` - 11 files, 38 tests passed
+- `npm run build` - passed
+- `npm audit` - 0 vulnerabilities
+- `python -m pytest -q` - 490 passed
+- `python -m compileall -q study_trace run.py` - passed
+- `python tests\\check_integration_raw.py` - 37 passed, isolated temporary root cleaned up
+- `python tools\\smoke_learning_loop.py` - pass, isolated temporary root

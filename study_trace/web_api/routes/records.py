@@ -37,7 +37,6 @@ def list_records() -> JSONResponse:
 
 def _save(
     values: OrdinaryRecordRequest,
-    action: str,
     if_match: str | None,
 ) -> JSONResponse:
     require_if_match(if_match, _version())
@@ -66,7 +65,7 @@ def log(
     body: OrdinaryRecordRequest,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
-    return _save(body, "log", if_match)
+    return _save(body, if_match)
 
 
 @router.post("/checkin/preview", dependencies=[Depends(require_mutation)])

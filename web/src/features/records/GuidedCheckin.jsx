@@ -15,6 +15,7 @@ function splitValues(value) {
 
 
 function parsedAnswer(question, value) {
+  if (value === "") return null;
   if (question.accepts_unrecorded && value === "__unrecorded__") return null;
   if (FLOAT_FIELDS.has(question.key)) return Number(value);
   if (INTEGER_FIELDS.has(question.key)) return Number.parseInt(value, 10);
@@ -62,7 +63,7 @@ export default function GuidedCheckin({ client, recordsEtag, busy, onSaved, onEr
   useEffect(() => { loadPreview({}); }, [loadPreview]);
   const question = preview?.questions?.[0];
   const submitAnswer = async () => {
-    if (!question || (!answer && question.required)) return;
+    if (!question || !answer) return;
     const next = { ...answers, [question.key]: parsedAnswer(question, answer) };
     setAnswers(next);
     setAnswer("");
@@ -78,8 +79,8 @@ export default function GuidedCheckin({ client, recordsEtag, busy, onSaved, onEr
         <label className="check-row"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />确认保存引导式草稿</label>
         <button className="button button-primary" type="button" disabled={busy || !confirmed} onClick={async () => {
           try {
-            await client.request("/api/v1/records/checkin", { method: "POST", etag: recordsEtag, body: { answers, confirmed: true } });
-            setAnswers({}); setConfirmed(false); setAnswer(""); await loadPreview({}); await onSaved();
+            const response = await client.request("/api/v1/records/checkin", { method: "POST", etag: recordsEtag, body: { answers, confirmed: true } });
+            setAnswers({}); setConfirmed(false); setAnswer(""); await onSaved(response); await loadPreview({});
           } catch (error) { onError(error.message || "保存引导式记录失败"); }
         }}><Save aria-hidden="true" size={17} />保存引导式记录</button>
       </section>
@@ -95,7 +96,7 @@ export default function GuidedCheckin({ client, recordsEtag, busy, onSaved, onEr
           const next = { ...answers, [question.key]: null }; setAnswers(next); setAnswer(""); await loadPreview(next);
         }}>跳过</button> : null}
         {question?.accepts_unrecorded ? <button className="button button-secondary" type="button" onClick={() => setAnswer("__unrecorded__")}>未记录</button> : null}
-        <button className="button button-primary" type="button" disabled={!question || (!answer && question.required)} onClick={submitAnswer}>提交回答</button>
+        <button className="button button-primary" type="button" disabled={!question || !answer} onClick={submitAnswer}>提交回答</button>
       </div>
     </section>
   );

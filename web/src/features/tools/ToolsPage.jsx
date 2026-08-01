@@ -44,10 +44,11 @@ export default function ToolsPage({ client = api }) {
   const revoke = async () => {
     setBusy(true); setError("");
     try {
-      await client.request(`/api/v1/records/${revocation.recordId}/revocations`, {
+      const response = await client.request(`/api/v1/records/${revocation.recordId}/revocations`, {
         method: "POST", etag: recordsResource?.etag,
         body: { reason: revocation.reason, checkpointConfirmation: revocation.checkpointConfirmation },
       });
+      if (response?.etag) setRecordsResource((current) => current ? { ...current, etag: response.etag } : current);
       setRevocation({ recordId: "", reason: "", checkpointConfirmation: "" }); setRevocationImpact(null); await load();
     } catch (requestError) { setError(requestError.message || "撤销失败"); }
     finally { setBusy(false); }
