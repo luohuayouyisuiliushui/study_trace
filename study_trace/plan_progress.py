@@ -18,7 +18,7 @@ from datetime import datetime, date
 from pathlib import Path
 from typing import Optional
 
-from study_trace.task_projection import task_revision_map
+from study_trace.execution_read_model import project_execution_read_model
 
 _DATA_DIR_ENV = "STUDY_TRACE_DATA_DIR"
 
@@ -386,14 +386,18 @@ def _phase_activations(plan: dict) -> dict[int, str]:
 def _phase_two_record_progress(records: list[dict], catalog: dict | None) -> dict:
     if not isinstance(catalog, dict):
         return {"tasks_done": 0, "tasks_total": 0, "checkpoints_done": 0, "checkpoints_total": 0, "complete": False}
-    from study_trace import execution, review
+    from study_trace import execution
 
     if catalog.get("schema_version") == 4:
-        task_states = [
-            execution.project_task_state(task, records)
-            for task in catalog.get("tasks", [])
-            if isinstance(task, dict)
-        ]
+        projection = project_execution_read_model(
+            catalog,
+            records,
+            today=date.today(),
+            readiness="normal",
+            stop_at=None,
+            track="required",
+        )
+        task_states = projection["task_states"]
         state_by_id = {state["task_id"]: state for state in task_states}
         task_statuses: dict[str, str] = {}
         required_states: list[dict] = []
@@ -412,12 +416,7 @@ def _phase_two_record_progress(records: list[dict], catalog: dict | None) -> dic
             task_statuses[str(task["id"])] = status
             if task.get("track", "required") == "required":
                 required_states.append(state)
-        review_queue = review.project_review_queue(
-            records,
-            catalog.get("review_policy", {}),
-            date.today(),
-            current_task_revisions=task_revision_map(catalog.get("tasks", [])),
-        )
+        review_queue = projection["review_queue"]
         tasks_done = sum(bool(state.get("complete")) for state in required_states)
         return {
             "tasks": task_statuses,

@@ -13,9 +13,9 @@ import os
 import re
 from pathlib import Path
 
-from study_trace import actions, catalog as catalog_domain, review
+from study_trace import catalog as catalog_domain
 from study_trace import execution, storage, syllabus
-from study_trace.task_projection import task_revision_map
+from study_trace.execution_read_model import project_execution_read_model
 from study_trace.workspace import PracticeWorkspace, WorkspaceError
 
 
@@ -136,13 +136,20 @@ def build_daily_plan(
     catalog = load_catalog(catalog_path)
     actual_records = storage.load_all() if records is None else records
     try:
-        state = execution.catalog_state(
-            catalog["tasks"], actual_records, task_override=task_override, track=track
+        projection = project_execution_read_model(
+            catalog,
+            actual_records,
+            today=target_date,
+            readiness=readiness or "normal",
+            stop_at=stop_at,
+            task_override=task_override,
+            track=track,
+            now=now,
         )
     except ValueError as error:
         raise DailyPlanError(str(error)) from error
-    cursor = state["cursor"]
-    progress = state["progress"]
+    cursor = projection["cursor"]
+    progress = projection["progress"]
     schema_version = int(catalog["schema_version"])
     action_guidance = (
         {
@@ -157,26 +164,8 @@ def build_daily_plan(
             "high": "仍先闭环当前动作；有余力时刷新执行卡领取下一个，不预先堆任务。",
         }
     )
-    task_states = [
-        execution.project_task_state(task, actual_records)
-        for task in catalog["tasks"]
-    ]
-    review_queue = review.project_review_queue(
-        actual_records,
-        catalog["review_policy"],
-        target_date,
-        current_task_revisions=task_revision_map(catalog["tasks"]),
-    )
-    action = actions.select_action(
-        catalog,
-        task_states,
-        review_queue=review_queue,
-        readiness=readiness or "normal",
-        stop_at=stop_at,
-        today=target_date,
-        track=track,
-        now=now,
-    )
+    review_queue = projection["review_queue"]
+    action = projection["daily_action"]
     base = {
         "state": "ready",
         "date": target_date.isoformat(),

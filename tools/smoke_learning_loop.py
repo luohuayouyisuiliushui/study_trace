@@ -35,7 +35,7 @@ def _plan_dir() -> Path:
 
 
 def _load_catalog_compiler(plan_dir: Path) -> ModuleType:
-    compiler_path = plan_dir / "tools" / "validate_phase2_catalog.py"
+    compiler_path = plan_dir / "tools" / "phase2_compiler.py"
     spec = importlib.util.spec_from_file_location(
         "study_trace_smoke_catalog_compiler",
         compiler_path,

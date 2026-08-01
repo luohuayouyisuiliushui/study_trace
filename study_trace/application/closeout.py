@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from study_trace import closeout as closeout_domain
+from study_trace import closeout_lifecycle
 from study_trace import green, session_timer, storage, task_evidence
 from study_trace.application.daily import get_daily_plan, require_current_card
 from study_trace.daily_plan import DailyPlanError
@@ -217,45 +218,6 @@ def confirm_cli_closeout(
     if confirmed is not True:
         raise closeout_domain.CloseoutError("保存需要显式确认")
     draft = closeout_domain.load_draft(draft_path)
-    capability = draft.get("execution_model") == task_evidence.CAPABILITY_MODEL
-    allowed = (
-        {
-            "outcome_summary",
-            "blocker",
-            "next_action",
-            "support_level",
-            "theory_gate_passed",
-            "theory_notes",
-            "prediction",
-            "observation",
-            "conclusion",
-            "generative_help_used",
-        }
-        if capability
-        else {
-            "outcome",
-            "outcome_summary",
-            "blocker",
-            "next_checkpoint",
-            "support_level",
-            "theory_gate_passed",
-            "evidence",
-        }
-    )
-    incompatible = {
-        key for key, value in updates.items() if key not in allowed and value is not None
-    }
-    if incompatible:
-        raise closeout_domain.CloseoutError(
-            "当前执行模型不允许字段: " + ", ".join(sorted(incompatible))
-        )
-    draft.update(
-        {
-            key: value
-            for key, value in updates.items()
-            if key in allowed and value is not None
-        }
-    )
 
     from study_trace.daily_plan import load_catalog
 
@@ -271,26 +233,15 @@ def confirm_cli_closeout(
         track=task.get("track", "required"),
         catalog_path=catalog_path,
     )
-    card_matches = (
-        card.get("id") == draft.get("task_id")
-        and (
-            card.get("action_id") == draft.get("action_id")
-            if capability
-            else (card.get("current_checkpoint") or {}).get("id")
-            == draft.get("checkpoint_id")
-        )
-    )
-    if not card_matches:
-        raise closeout_domain.CloseoutError(
-            "草稿不再对应当前执行卡，请重新生成收尾草稿"
-        )
-    return closeout_domain.confirm_closeout(
+    return closeout_lifecycle.confirm_closeout_draft(
         draft,
         card,
-        confirmed=True,
+        updates,
+        confirmed=confirmed,
         record_date=record_date,
         draft_path=draft_path,
         work_root=_work_root(card),
+        ignore_none_updates=True,
     )
 
 
@@ -363,57 +314,16 @@ def confirm_current_closeout(
     path = _draft_path(draft_id)
     require_if_match(expected_version, resource_etag(path))
     draft = closeout_domain.load_draft(path)
-    task = card.get("task") or card
-    capability = card.get("execution_model") == task_evidence.CAPABILITY_MODEL
-    if draft.get("task_id") != task.get("id") or (
-        draft.get("action_id") != card.get("action_id")
-        if capability
-        else draft.get("checkpoint_id")
-        != (card.get("current_checkpoint") or {}).get("id")
-    ):
-        raise closeout_domain.CloseoutError(
-            "草稿不再对应当前执行卡，请重新生成收尾草稿"
-        )
-    allowed = (
-        {
-            "confirmed",
-            "outcome_summary",
-            "blocker",
-            "next_action",
-            "support_level",
-            "theory_gate_passed",
-            "theory_notes",
-            "prediction",
-            "observation",
-            "conclusion",
-            "generative_help_used",
-        }
-        if capability
-        else {
-            "confirmed",
-            "outcome",
-            "outcome_summary",
-            "blocker",
-            "support_level",
-            "theory_gate_passed",
-            "theory_notes",
-        }
-    )
-    incompatible = {
-        key for key, value in updates.items() if key not in allowed and value is not None
-    }
-    if incompatible:
-        raise closeout_domain.CloseoutError(
-            "当前执行模型不允许字段: " + ", ".join(sorted(incompatible))
-        )
-    draft.update({key: value for key, value in updates.items() if key in allowed})
-    if not capability:
-        draft["evidence"] = [str(_current_evidence(card))]
-    receipt = closeout_domain.confirm_closeout(
+    evidence = None
+    if closeout_lifecycle.execution_model(draft, card) != task_evidence.CAPABILITY_MODEL:
+        evidence = [str(_current_evidence(card))]
+    receipt = closeout_lifecycle.confirm_closeout_draft(
         draft,
         card,
+        updates,
         confirmed=updates.get("confirmed") is True,
         work_root=_work_root(card),
+        current_evidence=evidence,
         draft_path=path,
     )
     return {

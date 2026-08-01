@@ -165,13 +165,11 @@ def revoke(
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
     require_if_match(if_match, _version())
-    target = next((item for item in service.list_records() if item.get("record_id") == record_id), None)
-    if target is None or body.checkpoint_confirmation != target.get("checkpoint_id"):
-        raise ApiError(code="revocation_confirmation_invalid", message="撤销需要输入匹配的检查点 ID", status_code=422)
     try:
         event = service.append_revocation(
             record_id,
             body.reason,
+            checkpoint_confirmation=body.checkpoint_confirmation,
             expected_version=if_match,
         )
     except AuditEventError as error:
@@ -179,6 +177,12 @@ def revoke(
             code="revocation_invalid",
             message=str(error),
             status_code=409 if "已经撤销" in str(error) else 422,
+        ) from error
+    except ValueError as error:
+        raise ApiError(
+            code="revocation_confirmation_invalid",
+            message=str(error),
+            status_code=422,
         ) from error
     response = JSONResponse({"event": event}, status_code=201)
     response.headers["ETag"] = _version()

@@ -8,6 +8,7 @@ from study_trace import task_projection
 from study_trace.task_projection import (
     TASK_ATTEMPT_AUTHORITY,
     TASK_ATTEMPT_SCHEMA,
+    project_task_action,
     review_priority_key,
     task_attempt_records,
     task_revision_map,
@@ -123,3 +124,47 @@ def test_review_priority_key_accepts_missing_optional_fields():
     ordered = sorted(items, key=review_priority_key)
 
     assert [item["id"] for item in ordered] == ["legacy-1", "legacy-2"]
+
+
+def test_task_action_projection_owns_cursor_progress_review_and_action():
+    task = {
+        "id": "phase2-t0-01",
+        "revision": 2,
+        "track": "required",
+        "execution_model": "checkpoint-closure-v1",
+        "checkpoints": [
+            {
+                "id": "phase2-t0-01-cp01",
+                "title": "启动线程",
+                "practice": "独立启动并回收一个线程。",
+            }
+        ],
+    }
+    catalog = {
+        "tasks": [task],
+        "review_policy": {
+            "dimensions": ["theory", "practice"],
+            "pass_intervals_days": [1, 3, 7, 14, 30],
+            "failure_action": "reinforcement",
+            "daily_priority_limit": 1,
+        },
+    }
+
+    projection = project_task_action(
+        catalog,
+        [],
+        today=dt.date(2026, 8, 2),
+        readiness="normal",
+        stop_at=None,
+        track="required",
+    )
+
+    assert projection["cursor"]["task"]["id"] == task["id"]
+    assert projection["progress"]["required"] == {
+        "done": 0,
+        "total": 1,
+        "complete": False,
+    }
+    assert projection["review_queue"] == []
+    assert projection["current_action"]["focus_step"]["id"] == "phase2-t0-01-cp01"
+    assert projection["current_action"]["current_action"] == "独立启动并回收一个线程。"

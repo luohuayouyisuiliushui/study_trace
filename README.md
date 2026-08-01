@@ -10,11 +10,13 @@
 | `C:\.a\study-assistant` | 理论讲解、练习、薄弱点和理论计时明细 |
 | `C:\.a\study_trace` | 每日入口、实践进度、总计时、AI 收尾与复盘数据 |
 
-实践顺序只由 `phase2_tasks.json` 和确认后的学习记录决定。理论完成不会自动完成实践，实践完成也不会改写理论状态。
+实践顺序只由 `phase2_tasks.json` 和确认后的学习记录决定。`study_trace.execution_read_model` 是唯一执行读模型：它先应用 runtime catalog 的稳定 revision、audit correction/revocation 和 confirmed-record authority，再一次性派生当前 action、任务进度与 review queue。理论完成不会自动完成实践，实践完成也不会改写理论状态。
 
 ## 阶段二试点合同
 
 路线源 `phase2_catalog.json` 使用 canonical schema v5；日常读取的 `phase2_tasks.json` 是由它生成并带原始字节哈希的 runtime schema v4。试点仅限 `phase2-t0-01` 的 `task-capability-v1`；`phase2-t0-02` 及后续任务仍为 `checkpoint-closure-v1`。阶段退出保持 `required-tasks-v1`，不启用能力图退出。
+
+目录编译和执行读取保持分层：`C:\.a\学习计划v7\tools\phase2_compiler.py` 负责 canonical -> runtime/激活页及 ID registry 合同；本仓库只读取 validated runtime catalog，不编译或修改路线。日常 adapter 负责加载文件，`execution_read_model` 负责投影，确认记录仍只能通过 closeout lifecycle 写入。
 
 T0-01 只有人工确认后的 `confirmed_closeout_v2` 才能完成任务，证据采用 `task-evidence-v2`，绑定停止的 action 计时、verifier、必需产物的 Git blob、任务证据和人工回答。后续旧模型继续使用 `confirmed_closeout_v1` 与 `green-evidence-v1`。系统不设置每周检查点数量配额；v2 独立通过后，理论与实践分别按 **1 / 3 / 7 / 14 / 30** 天自适应复习，失败只强化对应维度，不撤销历史事实。所有保存和阶段推进都需要人工确认。`generative_help_used` 是用户确认的事实；系统不能技术证明用户是否曾在其他设备查看答案。
 

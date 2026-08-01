@@ -7,16 +7,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from study_trace import analyze, dialogue, review, storage, syllabus
-from study_trace.audit_events import (
-    EVENT_TYPES,
-    append_correction,
-    append_revocation,
-    effective_records,
-    phase_for_task,
-)
+from study_trace import analyze, closeout_lifecycle, dialogue, review, storage, syllabus
 from study_trace.study_record import build_study_record
 from study_trace.task_projection import task_revision_map
+from study_trace.execution_read_model import project_execution_read_model
 
 
 ORDINARY_FIELDS = frozenset({
@@ -49,7 +43,7 @@ _ASSISTANT_HOURS_UNSET = object()
 
 
 def list_records() -> list[dict]:
-    return effective_records(storage.load_all())
+    return closeout_lifecycle.effective_records(storage.load_all())
 
 
 def raw_records() -> list[dict]:
@@ -59,11 +53,11 @@ def raw_records() -> list[dict]:
 def history() -> dict[str, list[dict]]:
     physical = raw_records()
     return {
-        "records": effective_records(physical),
+        "records": closeout_lifecycle.effective_records(physical),
         "audit_events": [
             record
             for record in physical
-            if isinstance(record, dict) and record.get("type") in EVENT_TYPES
+            if isinstance(record, dict) and record.get("type") in closeout_lifecycle.EVENT_TYPES
         ],
     }
 
@@ -180,39 +174,49 @@ def preview_checkin(answers: dict[str, Any]) -> dict:
 def revocation_preview(record_id: str) -> dict:
     """Describe the completion and approval effects before revocation."""
     records = raw_records()
-    target = next(
-        (
-            item
-            for item in records
-            if isinstance(item, dict) and item.get("record_id") == record_id
-        ),
-        None,
-    )
-    if target is None:
-        raise ValueError("找不到要撤销的记录")
     try:
         from study_trace.plan_progress import load_plan
 
         approvals = {int(key) for key in load_plan().get("phase_approvals", {})}
     except (OSError, TypeError, ValueError):
         approvals = set()
-    event = append_revocation(
-        target,
-        "preview",
+    return closeout_lifecycle.preview_revocation(
+        record_id,
         records=records,
         approved_phases=approvals,
     )
-    phase_id = phase_for_task(str(target.get("task_id") or ""))
-    return {
-        "record_id": record_id,
-        "task_id": str(target.get("task_id") or ""),
-        "impact": {
-            "checkpoint_id": str(target.get("checkpoint_id") or ""),
-            "checkpoint_will_reopen": True,
-            "phase_id": phase_id,
-            "reapproval_required": bool(event.get("reapproval_required")),
-        },
-    }
+
+
+def append_correction(
+    record_id: str,
+    changes: dict[str, Any],
+    reason: str,
+    *,
+    expected_version: str | None = None,
+) -> dict:
+    """Append a confirmed correction through the closeout lifecycle."""
+    return closeout_lifecycle.append_correction(
+        record_id,
+        changes,
+        reason,
+        expected_version=expected_version,
+    )
+
+
+def append_revocation(
+    record_id: str,
+    reason: str,
+    *,
+    checkpoint_confirmation: str,
+    expected_version: str | None = None,
+) -> dict:
+    """Append a confirmed revocation through the closeout lifecycle."""
+    return closeout_lifecycle.append_revocation(
+        record_id,
+        reason,
+        checkpoint_confirmation=checkpoint_confirmation,
+        expected_version=expected_version,
+    )
 
 
 def export_csv_text() -> str:
@@ -236,12 +240,13 @@ def due_reviews(
     from study_trace.daily_plan import load_catalog
 
     catalog = load_catalog(catalog_path)
-    return review.project_review_queue(
+    return project_execution_read_model(
+        catalog,
         list_records(),
-        catalog["review_policy"],
-        today or dt.date.today(),
-        current_task_revisions=task_revision_map(catalog["tasks"]),
-    )
+        today=today or dt.date.today(),
+        readiness="normal",
+        stop_at=None,
+    )["review_queue"]
 
 
 def save_review(
