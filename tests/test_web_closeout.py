@@ -119,6 +119,38 @@ def test_closeout_api_rejects_browser_session_and_evidence_injection(tmp_path: P
     assert storage.load_all() == []
 
 
+def test_closeout_api_falls_back_to_local_questions_when_ai_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from study_trace import ai_checkin
+
+    card = _card(tmp_path)
+    client, settings = _client(monkeypatch, card)
+    monkeypatch.setattr(
+        ai_checkin,
+        "_call_model",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ai_checkin.CheckinError("AI offline")
+        ),
+    )
+
+    with client:
+        headers = _headers(client, settings)
+        plan = client.get("/api/v1/daily-plan")
+        response = client.post(
+            "/api/v1/closeout/drafts",
+            headers={**headers, "If-Match": plan.headers["etag"]},
+            json={"useAi": True},
+        )
+
+    assert response.status_code == 201
+    draft = response.json()["draft"]
+    assert any("已退回本地提问流程" in warning for warning in draft["warnings"])
+    assert "这个检查点今天实际完成了什么？" in draft["questions"]
+    assert storage.load_all() == []
+
+
 def test_closeout_receipt_sanitizes_joplin_credentials(tmp_path: Path, monkeypatch):
     card = _card(tmp_path)
     client, settings = _client(monkeypatch, card)
