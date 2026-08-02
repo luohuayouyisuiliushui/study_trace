@@ -3,9 +3,8 @@ study_trace.syllabus - study-assistant 理论事实适配器
 
 功能：
   只读 — 通过专用 HTTP API 读取规范化理论事实，增强分析
-  显式写入 — 经 study-assistant Server API 更新理论学习数据
 
-读写统一调用本机 Server API：
+只读调用本机 Server API：
   默认 http://127.0.0.1:3001/api
   可用环境变量 STUDY_ASSISTANT_API_URL 覆盖
 
@@ -23,7 +22,6 @@ study_trace.syllabus - study-assistant 理论事实适配器
 
 from __future__ import annotations
 import json
-import math
 import os
 import sys
 import datetime
@@ -191,7 +189,7 @@ def load_all_plans(use_cache: bool = True) -> list[dict]:
     """通过 integration API 读取所有真实计划。
 
     use_cache=True 时复用同进程内的缓存（适合单次分析）。
-    写入操作后应调用 clear_plans_cache() 刷新。
+    调用 clear_plans_cache() 可以强制下次读取刷新缓存。
     """
     global _plans_cache
     if use_cache and _plans_cache is not None:
@@ -207,7 +205,7 @@ def load_all_plans(use_cache: bool = True) -> list[dict]:
 
 
 def clear_plans_cache():
-    """清除计划缓存（写入操作后调用）"""
+    """清除进程内的理论事实读取缓存。"""
     global _plans_cache
     _plans_cache = None
 
@@ -408,29 +406,21 @@ def match_topic(content: str, plans: list[dict] | None = None, plan_id: str | No
     return best_match
 
 
-# ── 显式写入（统一通过 study-assistant Server）────────
+# ── 只读 HTTP adapter ──────────────────────────────────
 
 def _assistant_api_url() -> str:
     configured = os.environ.get(_ASSISTANT_API_URL_ENV, "").strip()
     return (configured or _DEFAULT_ASSISTANT_API_URL).rstrip("/")
 
 
-def _topic_api_path(plan_id: str, topic_id: str, suffix: str = "") -> str:
-    plan = urllib.parse.quote(plan_id, safe="")
-    topic = urllib.parse.quote(topic_id, safe="")
-    return f"/plans/{plan}/topics/{topic}{suffix}"
-
-
 def _request_assistant_json(
     method: str, api_path: str, payload: dict | None = None
 ) -> dict:
-    """调用本机 study-assistant API；失败时给出可操作的错误。"""
-    data = None
-    if payload is not None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    """读取规范化理论事实；此 adapter 不允许修改 study-assistant。"""
+    if method != "GET" or payload is not None:
+        raise AssistantWriteError("理论事实 adapter 只读：只允许无 payload 的 GET 请求")
     request = urllib.request.Request(
         _assistant_api_url() + api_path,
-        data=data,
         headers={"Content-Type": "application/json"},
         method=method,
     )
@@ -461,70 +451,6 @@ def _request_assistant_json(
     if not isinstance(decoded, dict):
         raise AssistantWriteError("study-assistant 返回格式无效")
     return decoded
-
-
-def _find_topic(plan_id: str, topic_id: str) -> dict | None:
-    plan = load_plan(plan_id)
-    if plan is None:
-        return None
-    return next((topic for topic in plan.get("topics", []) if topic.get("id") == topic_id), None)
-
-
-def mark_topic_done(plan_id: str, topic_id: str) -> bool:
-    """通过 Server 显式标记知识点为已学习（不是已掌握）。"""
-    topic = _find_topic(plan_id, topic_id)
-    if topic is None or topic.get("studied") is True:
-        return False
-    try:
-        _request_assistant_json(
-            "PUT", "/learn" + _topic_api_path(plan_id, topic_id), {"done": True}
-        )
-    except AssistantWriteError as error:
-        if error.status_code == 404:
-            return False
-        raise
-    clear_plans_cache()
-    return True
-
-
-def add_weak_point(plan_id: str, topic_id: str, point: str) -> bool:
-    """通过 Server 显式追加薄弱点。"""
-    if not isinstance(point, str) or not point.strip():
-        return False
-    normalized = point.strip()
-    topic = _find_topic(plan_id, topic_id)
-    if topic is None or normalized in topic.get("weakPoints", []):
-        return False
-    result = _request_assistant_json(
-        "POST",
-        "/learn" + _topic_api_path(plan_id, topic_id, "/weak-points"),
-        {"point": normalized},
-    )
-    clear_plans_cache()
-    return result.get("changed") is not False
-
-
-def update_time_spent(plan_id: str, topic_id: str, seconds: int) -> bool:
-    """通过 Server 显式累加理论学习时间（秒）。"""
-    if (
-        isinstance(seconds, bool)
-        or not isinstance(seconds, (int, float))
-        or not math.isfinite(float(seconds))
-        or seconds <= 0
-    ):
-        return False
-    if _find_topic(plan_id, topic_id) is None:
-        return False
-    try:
-        _request_assistant_json(
-            "POST", "/learn" + _topic_api_path(plan_id, topic_id, "/time"), {"seconds": seconds}
-        )
-    except AssistantWriteError as error:
-        if error.status_code == 404:
-            return False
-        raise
-    clear_plans_cache()
-    return True
 
 
 # ── 时间日志统计 ──────────────────────────────────────

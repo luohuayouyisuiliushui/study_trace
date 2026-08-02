@@ -7,6 +7,10 @@ import pytest
 
 from study_trace import syllabus
 
+# conftest 的 autouse fixture 会在每个测试运行时替换该 helper；这里在模块
+# 导入时保存真实实现，供只读守卫测试显式恢复。
+_REAL_REQUEST_ASSISTANT_JSON = syllabus._request_assistant_json
+
 
 # ── 测试用计划数据 ───────────────────────────────────
 
@@ -317,112 +321,54 @@ class TestGetPlanSummary:
         assert summary["study_progress_pct"] == 0
 
 
-# ── mark_topic_done ────────────────────────────────────
+# ── 只读保证（theory-facts 架构契约）─────────────────
 
-class TestMarkTopicDone:
-    def test_marks_done_through_server_api(self, temp_plans_dir, monkeypatch):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
+class TestReadOnlyGuarantees:
+    def test_no_write_helpers_remain(self):
+        for name in (
+            "mark_topic_done",
+            "add_weak_point",
+            "update_time_spent",
+            "_topic_api_path",
+            "_find_topic",
+        ):
+            assert not hasattr(syllabus, name), f"写辅助函数 {name} 应已移除"
+
+    def test_only_issues_get_requests(self, monkeypatch):
         calls = []
-        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
+
+        def fake(method, path, payload=None):
+            calls.append((method, path, payload))
+            if path == "/study-trace/plans":
+                return {
+                    "contractVersion": syllabus.STUDY_TRACE_THEORY_CONTRACT_VERSION,
+                    "plans": [copy.deepcopy(SAMPLE_PLAN)],
+                }
+            return {
+                "contractVersion": syllabus.STUDY_TRACE_THEORY_CONTRACT_VERSION,
+                "plan": copy.deepcopy(SAMPLE_PLAN),
+            }
+
+        monkeypatch.setattr(syllabus, "_request_assistant_json", fake)
+        syllabus.clear_plans_cache()
+        assert len(syllabus.load_all_plans()) == 1
+        assert syllabus.load_plan("plan-001") is not None
+        assert calls, "读取路径应发起 study-assistant 请求"
+        assert all(method == "GET" for method, _, _ in calls)
+        assert all(payload is None for _, _, payload in calls)
+
+    def test_request_helper_rejects_non_get_methods(self, monkeypatch):
+        # conftest autouse 已替换 helper；这里显式恢复真实实现来验证守卫。
         monkeypatch.setattr(
-            syllabus,
-            "_request_assistant_json",
-            lambda method, path, payload: calls.append((method, path, payload)) or {},
+            syllabus, "_request_assistant_json", _REAL_REQUEST_ASSISTANT_JSON
         )
-        result = syllabus.mark_topic_done("plan-001", "topic-002")
-        assert result is True
-        assert calls == [("PUT", "/learn/plans/plan-001/topics/topic-002", {"done": True})]
-
-    def test_already_done(self, temp_plans_dir):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        result = syllabus.mark_topic_done("plan-001", "topic-001")
-        assert result is False  # already done
-
-    def test_not_found(self, temp_plans_dir):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        result = syllabus.mark_topic_done("plan-001", "nonexistent")
-        assert result is False
-
-
-# ── add_weak_point ─────────────────────────────────────
-
-class TestAddWeakPoint:
-    def test_adds_point_through_server_api(self, temp_plans_dir, monkeypatch):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        calls = []
-        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"weakPoints": []})
-        monkeypatch.setattr(
-            syllabus,
-            "_request_assistant_json",
-            lambda method, path, payload: calls.append((method, path, payload)) or {"changed": True},
-        )
-        result = syllabus.add_weak_point("plan-001", "topic-002", "fork 不熟")
-        assert result is True
-        assert calls == [(
-            "POST",
-            "/learn/plans/plan-001/topics/topic-002/weak-points",
-            {"point": "fork 不熟"},
-        )]
-
-    def test_duplicate_not_added(self, temp_plans_dir):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        result = syllabus.add_weak_point("plan-001", "topic-003", "waitpid 不熟")
-        assert result is False  # no duplicates
-
-    def test_empty_point(self, temp_plans_dir):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        result = syllabus.add_weak_point("plan-001", "topic-002", "")
-        assert result is False
-
-    def test_surfaces_server_not_found_for_an_existing_local_topic(self, temp_plans_dir, monkeypatch):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"weakPoints": []})
-
-        def not_found(*_args, **_kwargs):
-            raise syllabus.AssistantWriteError("missing on server", status_code=404)
-
-        monkeypatch.setattr(syllabus, "_request_assistant_json", not_found)
-        with pytest.raises(syllabus.AssistantWriteError, match="missing on server"):
-            syllabus.add_weak_point("plan-001", "topic-002", "fork 不熟")
-
-
-# ── update_time_spent ──────────────────────────────────
-
-class TestUpdateTimeSpent:
-    def test_adds_time_through_server_api(self, temp_plans_dir, monkeypatch):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        calls = []
-        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
-        monkeypatch.setattr(
-            syllabus,
-            "_request_assistant_json",
-            lambda method, path, payload: calls.append((method, path, payload)) or {},
-        )
-        result = syllabus.update_time_spent("plan-001", "topic-002", 3600)
-        assert result is True
-        assert calls == [(
-            "POST",
-            "/learn/plans/plan-001/topics/topic-002/time",
-            {"seconds": 3600},
-        )]
-
-    def test_zero_time(self, temp_plans_dir):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        result = syllabus.update_time_spent("plan-001", "topic-002", 0)
-        assert result is False
-
-    def test_server_unavailable_is_not_reported_as_success(self, temp_plans_dir, monkeypatch):
-        _write_plan(temp_plans_dir, SAMPLE_PLAN)
-        monkeypatch.setattr(syllabus, "_find_topic", lambda *_: {"studied": False})
-        monkeypatch.setattr(
-            syllabus,
-            "_request_assistant_json",
-            lambda *args, **kwargs: (_ for _ in ()).throw(
-                syllabus.AssistantWriteError("offline")
-            ),
-        )
-        with pytest.raises(syllabus.AssistantWriteError, match="offline"):
-            syllabus.update_time_spent("plan-001", "topic-002", 60)
+        for method, path, payload in [
+            ("PUT", "/learn/plans/plan-001/topics/topic-002", {"done": True}),
+            ("POST", "/learn/plans/plan-001/topics/topic-002/weak-points", {"point": "x"}),
+            ("POST", "/learn/plans/plan-001/topics/topic-002/time", {"seconds": 60}),
+        ]:
+            with pytest.raises(syllabus.AssistantWriteError, match="只读"):
+                syllabus._request_assistant_json(method, path, payload)
 
 
 # ── format_syllabus ────────────────────────────────────
