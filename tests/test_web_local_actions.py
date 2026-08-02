@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-THEORY_URL = "http://127.0.0.1:5270/#/plan/plan-1/topic/topic-1?practice=1"
+THEORY_URL = "http://localhost:5270/#/plan/plan-1/topic/topic-1?practice=1"
 
 
 def _plan(work_root: Path) -> dict:

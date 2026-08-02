@@ -272,7 +272,7 @@ def test_theory_link_uses_the_running_default_frontend_port(
     )
 
     assert plan["cards"][0]["theory"][0]["url"] == (
-        "http://127.0.0.1:5270/#/plan/plan-1/topic/topic-1?practice=1"
+        "http://localhost:5270/#/plan/plan-1/topic/topic-1?practice=1"
     )
 
 

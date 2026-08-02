@@ -22,7 +22,7 @@ from study_trace.workspace import PracticeWorkspace, WorkspaceError
 PLAN_DIR_ENV = catalog_domain.PLAN_DIR_ENV
 DEFAULT_PLAN_DIR = catalog_domain.DEFAULT_PLAN_DIR
 CATALOG_NAME = catalog_domain.CATALOG_NAME
-ASSISTANT_WEB_URL = os.environ.get("STUDY_ASSISTANT_WEB_URL", "http://127.0.0.1:5270").rstrip("/")
+ASSISTANT_WEB_URL = os.environ.get("STUDY_ASSISTANT_WEB_URL", "http://localhost:5270").rstrip("/")
 READINESS_VALUES = {"low", "normal", "high"}
 TRACK_VALUES = {"required", "enhancement"}
 SCHEMA_VERSION = catalog_domain.SCHEMA_V3
